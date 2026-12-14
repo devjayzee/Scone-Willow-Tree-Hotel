@@ -46,9 +46,10 @@ export const bookingSelectFields = {
  * Valid status transitions for booking state machine.
  * Maps current status to allowed next statuses.
  *
- * Note: CHECKED_OUT -> CHECKED_IN is allowed only if checkout date hasn't passed.
- * Note: CANCELLED -> CONFIRMED is allowed only if checkout date hasn't passed.
- * These validations are handled in booking-status.ts undo functions.
+ * Note: CHECKED_OUT -> CHECKED_IN and CANCELLED -> CONFIRMED are allowed only
+ * if the checkout date hasn't passed. This is enforced for every move back into
+ * an occupying status: Undo checkout, Undo cancel and Check in from Checked out
+ * (booking-status.ts), and a reactivating edit (booking-mutations.ts).
  */
 export const VALID_STATUS_TRANSITIONS: Record<BookingStatus, BookingStatus[]> = {
   CONFIRMED: ["CHECKED_IN", "CANCELLED"],

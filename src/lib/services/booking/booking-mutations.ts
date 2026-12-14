@@ -24,6 +24,7 @@ import {
 } from "./booking-utils";
 
 import {
+  assertCheckoutNotPassed,
   checkInBooking,
   checkOutBooking,
   cancelBooking,
@@ -148,7 +149,9 @@ export async function createBooking(
  * @throws NotFoundError if booking not found
  * @throws ConflictError if room is not available for the new dates, or for
  *   the booking's dates when its status returns to Confirmed or Checked in
- * @throws BusinessRuleError if status transition is invalid
+ * @throws BusinessRuleError if status transition is invalid, or the edit returns
+ *   a Cancelled or Checked out booking to Confirmed or Checked in after its
+ *   saved checkout date has passed
  */
 export async function updateBooking(
   id: string,
@@ -183,6 +186,15 @@ export async function updateBooking(
     data.status !== undefined &&
     !isOccupyingStatus(existingBooking.status) &&
     isOccupyingStatus(data.status);
+
+  // A stay that has ended cannot be reopened. Judge the saved check-out date,
+  // not data.checkOut, so moving the dates in the same edit does not bypass it.
+  if (reactivating) {
+    assertCheckoutNotPassed(
+      existingBooking.checkOut,
+      "Cannot reactivate a booking after the checkout date has passed"
+    );
+  }
 
   // Only check for overlaps if dates or room changed, or the booking is
   // taking its room back
