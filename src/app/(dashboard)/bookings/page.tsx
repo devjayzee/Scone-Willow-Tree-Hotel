@@ -13,7 +13,7 @@ export default async function BookingsPage() {
   // Track when data was fetched for cache freshness
   const fetchTime = Date.now();
 
-  await requireSession();
+  const session = await requireSession();
 
   // Fetch data server-side
   const [bookings, rooms] = await Promise.all([
@@ -66,6 +66,7 @@ export default async function BookingsPage() {
       initialBookings={serializedBookings}
       initialRooms={serializedRooms}
       fetchTime={fetchTime}
+      canDeleteBookings={session.user.role === "GENERAL_MANAGER"}
     />
   );
 }
