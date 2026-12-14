@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Prisma } from "@prisma/client";
 import {
   setupMocks,
@@ -585,8 +585,8 @@ describe("Booking Mutations", () => {
               id: "booking-1",
               status: from,
               roomId: "room-7",
-              checkIn: new Date("2024-03-10"),
-              checkOut: new Date("2024-03-15"),
+              checkIn: new Date("2099-03-10"),
+              checkOut: new Date("2099-03-15"),
             })
           );
 
@@ -631,8 +631,8 @@ describe("Booking Mutations", () => {
           expect(where.roomId).toBe("room-7");
           expect(where.id).toEqual({ not: "booking-1" });
           const clauses = JSON.stringify(where.OR);
-          expect(clauses).toContain(new Date("2024-03-10").toISOString());
-          expect(clauses).toContain(new Date("2024-03-15").toISOString());
+          expect(clauses).toContain(new Date("2099-03-10").toISOString());
+          expect(clauses).toContain(new Date("2099-03-15").toISOString());
         });
 
         it("still updates the status when there is no clash", async () => {
@@ -714,6 +714,242 @@ describe("Booking Mutations", () => {
 
         expect(mockBookingFindFirst).not.toHaveBeenCalled();
         expect(mockBookingUpdate).toHaveBeenCalled();
+      });
+    });
+  });
+
+  // ============================================================
+  // Moving back into an occupying status once the saved check-out
+  // date has passed (AC4), and what must stay as it is (AC5).
+  // The clock is pinned to Monday 2026-06-15 12:00 server local time;
+  // dates are built in local time, as the guard compares local days.
+  // ============================================================
+  describe("reactivation after the check-out date has passed", () => {
+    const REACTIVATE_REFUSED =
+      "Cannot reactivate a booking after the checkout date has passed";
+    const longPast = new Date("2020-01-05");
+    const yesterday = new Date(2026, 5, 14);
+    const checkOutDay = new Date(2026, 5, 15);
+    const tomorrow = new Date(2026, 5, 16);
+
+    const clash = {
+      bookingRef: "BK-20261214-001",
+      guestName: "Priya Natarajan",
+      checkIn: new Date(2026, 5, 12),
+      checkOut: new Date(2026, 5, 18),
+    };
+
+    const seedBooking = (status: string, checkOut: Date) =>
+      mockBookingFindUnique.mockResolvedValue(
+        createMockBooking({
+          id: "booking-1",
+          status,
+          roomId: "room-7",
+          checkIn: new Date(2026, 5, 10),
+          checkOut,
+        })
+      );
+
+    const getAuditLogMock = async () =>
+      (await import("@/lib/services/audit-service")).createAuditLog;
+
+    // The shared mock reports no changed fields, so no audit row is ever
+    // written. Report a change so "no audit row" can only hold because the
+    // service refused, and "an audit row" shows the setup does write one.
+    const getChangedFieldsMock = async () =>
+      vi.mocked((await import("@/lib/services/audit-service")).getChangedFields);
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
+      (await getChangedFieldsMock()).mockReturnValue(["status"]);
+    });
+
+    afterEach(async () => {
+      vi.useRealTimers();
+      (await getChangedFieldsMock()).mockImplementation(() => []);
+    });
+
+    const reactivations = [
+      { from: "CANCELLED", to: "CONFIRMED" },
+      { from: "CHECKED_OUT", to: "CHECKED_IN" },
+    ] as const;
+
+    describe.each(reactivations)("updateBooking $from -> $to", ({ from, to }) => {
+      describe("AC4: refused once the saved check-out date has passed", () => {
+        it("is refused with a 400 BusinessRuleError and the reactivate message", async () => {
+          seedBooking(from, longPast);
+          mockBookingFindFirst.mockResolvedValue(clash);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+
+          const error = await updateBooking(
+            "booking-1",
+            { status: to },
+            "user-x"
+          ).catch((e: unknown) => e);
+
+          expect(error).toBeInstanceOf(BusinessRuleError);
+          expect((error as BusinessRuleError).statusCode).toBe(400);
+          expect((error as BusinessRuleError).message).toBe(REACTIVATE_REFUSED);
+        });
+
+        it("is refused before any overlap query and writes nothing: no update, no audit row", async () => {
+          seedBooking(from, longPast);
+          mockBookingFindFirst.mockResolvedValue(clash);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+          const createAuditLog = await getAuditLogMock();
+
+          await updateBooking("booking-1", { status: to }, "user-x").catch(
+            () => undefined
+          );
+
+          expect(mockBookingFindFirst).not.toHaveBeenCalled();
+          expect(mockBookingUpdate).not.toHaveBeenCalled();
+          expect(createAuditLog).not.toHaveBeenCalled();
+        });
+
+        it("is refused when the saved check-out date was yesterday", async () => {
+          seedBooking(from, yesterday);
+          mockBookingFindFirst.mockResolvedValue(null);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+
+          const error = await updateBooking(
+            "booking-1",
+            { status: to },
+            "user-x"
+          ).catch((e: unknown) => e);
+
+          expect(error).toBeInstanceOf(BusinessRuleError);
+          expect((error as BusinessRuleError).message).toBe(REACTIVATE_REFUSED);
+          expect(mockBookingUpdate).not.toHaveBeenCalled();
+        });
+
+        it("is refused when the edit sends a future check-out but the saved one has passed", async () => {
+          seedBooking(from, longPast);
+          mockBookingFindFirst.mockResolvedValue(null);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+
+          const error = await updateBooking(
+            "booking-1",
+            { status: to, checkOut: "2099-12-31" },
+            "user-x"
+          ).catch((e: unknown) => e);
+
+          expect(error).toBeInstanceOf(BusinessRuleError);
+          expect((error as BusinessRuleError).statusCode).toBe(400);
+          expect((error as BusinessRuleError).message).toBe(REACTIVATE_REFUSED);
+          expect(mockBookingFindFirst).not.toHaveBeenCalled();
+          expect(mockBookingUpdate).not.toHaveBeenCalled();
+        });
+      });
+
+      describe("AC5: what stays allowed", () => {
+        it("is allowed on the check-out day itself, through the overlap check", async () => {
+          seedBooking(from, checkOutDay);
+          mockBookingFindFirst.mockResolvedValue(null);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+          const createAuditLog = await getAuditLogMock();
+
+          const result = await updateBooking(
+            "booking-1",
+            { status: to },
+            "user-x"
+          );
+
+          expect(mockBookingFindFirst).toHaveBeenCalledTimes(1);
+          expect(mockBookingUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: { id: "booking-1" },
+              data: expect.objectContaining({ status: to }),
+            })
+          );
+          expect(createAuditLog).toHaveBeenCalledTimes(1);
+          expect(result.status).toBe(to);
+        });
+
+        it("on the check-out day, a taken room is still a 409 ConflictError, not the date refusal", async () => {
+          seedBooking(from, checkOutDay);
+          mockBookingFindFirst.mockResolvedValue(clash);
+
+          const error = await updateBooking(
+            "booking-1",
+            { status: to },
+            "user-x"
+          ).catch((e: unknown) => e);
+
+          expect(error).toBeInstanceOf(ConflictError);
+          expect((error as ConflictError).statusCode).toBe(409);
+          expect(mockBookingUpdate).not.toHaveBeenCalled();
+        });
+
+        it("is allowed when the saved check-out date is tomorrow", async () => {
+          seedBooking(from, tomorrow);
+          mockBookingFindFirst.mockResolvedValue(null);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+
+          const result = await updateBooking("booking-1", { status: to });
+
+          expect(result.status).toBe(to);
+        });
+
+        it("checks the saved check-out date, not the one sent: a past check-out in the edit does not refuse a booking that ends in the future", async () => {
+          seedBooking(from, new Date("2099-12-31"));
+          mockBookingFindFirst.mockResolvedValue(null);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+
+          const result = await updateBooking("booking-1", {
+            status: to,
+            checkOut: "2020-01-05",
+          });
+
+          expect(mockBookingUpdate).toHaveBeenCalledTimes(1);
+          expect(result.status).toBe(to);
+        });
+      });
+    });
+
+    describe("AC5: edits that do not reactivate run no date guard", () => {
+      it("a guest-name edit on a Checked out booking with a past check-out date updates it", async () => {
+        seedBooking("CHECKED_OUT", longPast);
+        mockBookingFindFirst.mockResolvedValue(clash);
+        mockBookingUpdate.mockResolvedValue(
+          createMockBooking({ status: "CHECKED_OUT", guestName: "Renamed Guest" })
+        );
+
+        const result = await updateBooking("booking-1", {
+          guestName: "Renamed Guest",
+        });
+
+        expect(mockBookingFindFirst).not.toHaveBeenCalled();
+        expect(mockBookingUpdate).toHaveBeenCalledTimes(1);
+        expect(result.guestName).toBe("Renamed Guest");
+      });
+
+      it("a Checked in -> Checked out edit with a past check-out date updates it", async () => {
+        seedBooking("CHECKED_IN", longPast);
+        mockBookingFindFirst.mockResolvedValue(clash);
+        mockBookingUpdate.mockResolvedValue(
+          createMockBooking({ status: "CHECKED_OUT" })
+        );
+
+        const result = await updateBooking("booking-1", { status: "CHECKED_OUT" });
+
+        expect(mockBookingFindFirst).not.toHaveBeenCalled();
+        expect(mockBookingUpdate).toHaveBeenCalledTimes(1);
+        expect(result.status).toBe("CHECKED_OUT");
+      });
+
+      it("a move the status table forbids keeps the invalid-transition message on a past booking, not the date message", async () => {
+        seedBooking("CANCELLED", longPast);
+
+        const error = await updateBooking("booking-1", {
+          status: "CHECKED_IN",
+        }).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(BusinessRuleError);
+        expect((error as BusinessRuleError).message).toBe(
+          "Cannot change status from CANCELLED to CHECKED_IN"
+        );
       });
     });
   });
