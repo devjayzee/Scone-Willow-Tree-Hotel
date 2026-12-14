@@ -16,7 +16,8 @@ import {
 import { bookingSelectFields } from "./booking-constants";
 import {
   generateBookingRef,
-  findOverlappingBooking,
+  assertRoomAvailable,
+  isOccupyingStatus,
   pickUpdateFields,
   validateStatusTransition,
   MAX_BOOKING_REF_RETRIES,
@@ -55,17 +56,7 @@ export async function createBooking(
   const checkOutDate = new Date(data.checkOut);
 
   // Check for overlapping bookings
-  const overlapping = await findOverlappingBooking(
-    data.roomId,
-    checkInDate,
-    checkOutDate
-  );
-
-  if (overlapping) {
-    throw new ConflictError(
-      `Room is not available for the selected dates. Conflicts with booking ${overlapping.bookingRef} (${overlapping.guestName})`
-    );
-  }
+  await assertRoomAvailable(data.roomId, checkInDate, checkOutDate);
 
   // Verify room exists — also fetch the current price so we can
   // snapshot it onto Booking.ratePerNight below.
@@ -155,7 +146,8 @@ export async function createBooking(
 /**
  * Update an existing booking
  * @throws NotFoundError if booking not found
- * @throws ConflictError if room is not available for the new dates
+ * @throws ConflictError if room is not available for the new dates, or for
+ *   the booking's dates when its status returns to Confirmed or Checked in
  * @throws BusinessRuleError if status transition is invalid
  */
 export async function updateBooking(
@@ -186,20 +178,16 @@ export async function updateBooking(
     : existingBooking.checkOut;
   const roomId = data.roomId ?? existingBooking.roomId;
 
-  // Only check for overlaps if dates or room changed
-  if (data.checkIn || data.checkOut || data.roomId) {
-    const overlapping = await findOverlappingBooking(
-      roomId,
-      checkInDate,
-      checkOutDate,
-      id
-    );
+  // Moving from a non-occupying to an occupying status takes the room back
+  const reactivating =
+    data.status !== undefined &&
+    !isOccupyingStatus(existingBooking.status) &&
+    isOccupyingStatus(data.status);
 
-    if (overlapping) {
-      throw new ConflictError(
-        `Room is not available for the selected dates. Conflicts with booking ${overlapping.bookingRef}`
-      );
-    }
+  // Only check for overlaps if dates or room changed, or the booking is
+  // taking its room back
+  if (data.checkIn || data.checkOut || data.roomId || reactivating) {
+    await assertRoomAvailable(roomId, checkInDate, checkOutDate, id);
   }
 
   const booking = await prisma.booking.update({

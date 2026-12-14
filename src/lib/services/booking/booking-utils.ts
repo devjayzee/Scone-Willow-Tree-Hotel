@@ -2,7 +2,7 @@ import prisma from "@/lib/prisma";
 import { format } from "date-fns";
 import type { BookingStatus } from "@prisma/client";
 import type { UpdateBookingSchemaInput } from "@/lib/validations/booking";
-import { BusinessRuleError } from "@/lib/errors";
+import { BusinessRuleError, ConflictError } from "@/lib/errors";
 import { VALID_STATUS_TRANSITIONS } from "./booking-constants";
 
 /**
@@ -45,6 +45,12 @@ export async function generateBookingRef(): Promise<string> {
 export const MAX_BOOKING_REF_RETRIES = 3;
 
 /**
+ * Statuses that hold a room. The single list behind both the overlap query
+ * and `isOccupyingStatus`.
+ */
+export const OCCUPYING_STATUSES: BookingStatus[] = ["CONFIRMED", "CHECKED_IN"];
+
+/**
  * Check for overlapping bookings for a room
  * @param roomId - Room to check
  * @param checkIn - Check-in date
@@ -61,7 +67,7 @@ export async function findOverlappingBooking(
   return prisma.booking.findFirst({
     where: {
       roomId,
-      status: { in: ["CONFIRMED", "CHECKED_IN"] },
+      status: { in: OCCUPYING_STATUSES },
       ...(excludeBookingId && { id: { not: excludeBookingId } }),
       OR: [
         {
@@ -85,6 +91,38 @@ export async function findOverlappingBooking(
       checkOut: true,
     },
   });
+}
+
+/**
+ * Whether a status holds the room (one of `OCCUPYING_STATUSES`).
+ */
+export function isOccupyingStatus(status: BookingStatus): boolean {
+  return OCCUPYING_STATUSES.includes(status);
+}
+
+/**
+ * Refuse when another occupying booking holds the room for the dates.
+ * The one overlap refusal for create, edit and reactivation.
+ * @throws ConflictError naming the clashing booking's ref and guest name
+ */
+export async function assertRoomAvailable(
+  roomId: string,
+  checkIn: Date,
+  checkOut: Date,
+  excludeBookingId?: string
+): Promise<void> {
+  const overlapping = await findOverlappingBooking(
+    roomId,
+    checkIn,
+    checkOut,
+    excludeBookingId
+  );
+
+  if (overlapping) {
+    throw new ConflictError(
+      `Room is not available for the selected dates. Conflicts with booking ${overlapping.bookingRef} (${overlapping.guestName})`
+    );
+  }
 }
 
 /**
