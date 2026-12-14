@@ -92,7 +92,7 @@ async function transitionBookingStatus(
   return updatedBooking;
 }
 
-function assertCheckoutNotPassed(
+export function assertCheckoutNotPassed(
   checkOut: Date,
   message: string
 ): void {
@@ -106,13 +106,22 @@ function assertCheckoutNotPassed(
 /**
  * Check in a booking
  * @throws NotFoundError if booking not found
- * @throws BusinessRuleError if booking cannot be checked in
+ * @throws BusinessRuleError if booking cannot be checked in, or it is Checked out
+ *   and its checkout date has passed
  * @throws ConflictError if the booking is Checked out and its room is now taken for its dates
  */
 export async function checkInBooking(id: string, performedBy?: string) {
   return transitionBookingStatus(id, "CHECKED_IN", {
     performedBy,
     auditAction: AuditAction.BOOKING_CHECKED_IN,
+    preUpdate: (booking) => {
+      if (booking.status === "CHECKED_OUT") {
+        assertCheckoutNotPassed(
+          booking.checkOut,
+          "Cannot check in after the checkout date has passed"
+        );
+      }
+    },
   });
 }
 

@@ -56,9 +56,9 @@ export function BookingDetailsDialog({
   const nights = differenceInDays(new Date(booking.checkOut), new Date(booking.checkIn));
 
   const pricePerNight =
-    typeof booking.room.pricePerNight === "string"
-      ? parseFloat(booking.room.pricePerNight)
-      : booking.room.pricePerNight;
+    typeof booking.ratePerNight === "string"
+      ? parseFloat(booking.ratePerNight)
+      : booking.ratePerNight;
 
   const totalPrice = nights * pricePerNight;
 

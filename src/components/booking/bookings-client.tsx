@@ -13,12 +13,14 @@ interface BookingsClientProps {
   initialBookings: Booking[];
   initialRooms: RoomSummary[];
   fetchTime?: number;
+  canDeleteBookings: boolean;
 }
 
 export function BookingsClient({
   initialBookings,
   initialRooms,
   fetchTime,
+  canDeleteBookings,
 }: BookingsClientProps) {
   const {
     filteredBookings,
@@ -73,6 +75,7 @@ export function BookingsClient({
       ) : (
         <BookingTable
           bookings={filteredBookings}
+          canDelete={canDeleteBookings}
           onView={openDetailsDialog}
           onEdit={openEditDialog}
           onDelete={openDeleteDialog}
