@@ -555,4 +555,166 @@ describe("Booking Mutations", () => {
       );
     });
   });
+
+  // ============================================================
+  // Overlap check when a status change re-enters an occupying status
+  // (the edit path through updateBooking; the undo and check-in
+  // actions are covered in booking-status.test.ts)
+  // ============================================================
+  describe("overlap check when returning to an occupying status", () => {
+    const clash = {
+      bookingRef: "BK-20261214-001",
+      guestName: "Priya Natarajan",
+      checkIn: new Date("2024-03-12"),
+      checkOut: new Date("2024-03-18"),
+    };
+
+    const getAuditLogMock = async () =>
+      (await import("@/lib/services/audit-service")).createAuditLog;
+
+    describe("updateBooking with a status change and no date or room change", () => {
+      const reactivations = [
+        { from: "CANCELLED", to: "CONFIRMED" },
+        { from: "CHECKED_OUT", to: "CHECKED_IN" },
+      ] as const;
+
+      describe.each(reactivations)("$from -> $to", ({ from, to }) => {
+        const seed = () =>
+          mockBookingFindUnique.mockResolvedValue(
+            createMockBooking({
+              id: "booking-1",
+              status: from,
+              roomId: "room-7",
+              checkIn: new Date("2024-03-10"),
+              checkOut: new Date("2024-03-15"),
+            })
+          );
+
+        it("is refused with a ConflictError naming the clashing booking's ref and guest", async () => {
+          seed();
+          mockBookingFindFirst.mockResolvedValue(clash);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+
+          const error = await updateBooking("booking-1", { status: to }, "user-x").catch(
+            (e: unknown) => e
+          );
+
+          expect(error).toBeInstanceOf(ConflictError);
+          expect((error as ConflictError).statusCode).toBe(409);
+          expect((error as ConflictError).message).toContain("BK-20261214-001");
+          expect((error as ConflictError).message).toContain("Priya Natarajan");
+        });
+
+        it("writes nothing when refused: no update and no audit row", async () => {
+          seed();
+          mockBookingFindFirst.mockResolvedValue(clash);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+          const createAuditLog = await getAuditLogMock();
+
+          await updateBooking("booking-1", { status: to }, "user-x").catch(
+            () => undefined
+          );
+
+          expect(mockBookingUpdate).not.toHaveBeenCalled();
+          expect(createAuditLog).not.toHaveBeenCalled();
+        });
+
+        it("asks for overlaps on the booking's own room and dates, excluding itself", async () => {
+          seed();
+          mockBookingFindFirst.mockResolvedValue(null);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+
+          await updateBooking("booking-1", { status: to });
+
+          expect(mockBookingFindFirst).toHaveBeenCalledTimes(1);
+          const { where } = mockBookingFindFirst.mock.calls[0][0];
+          expect(where.roomId).toBe("room-7");
+          expect(where.id).toEqual({ not: "booking-1" });
+          const clauses = JSON.stringify(where.OR);
+          expect(clauses).toContain(new Date("2024-03-10").toISOString());
+          expect(clauses).toContain(new Date("2024-03-15").toISOString());
+        });
+
+        it("still updates the status when there is no clash", async () => {
+          seed();
+          mockBookingFindFirst.mockResolvedValue(null);
+          mockBookingUpdate.mockResolvedValue(createMockBooking({ status: to }));
+
+          const result = await updateBooking("booking-1", { status: to });
+
+          expect(mockBookingUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              where: { id: "booking-1" },
+              data: expect.objectContaining({ status: to }),
+            })
+          );
+          expect(result.status).toBe(to);
+        });
+      });
+    });
+
+    describe("updateBooking regression guards: edits that must not run a new overlap check", () => {
+      it("a Confirmed -> Checked in edit does not query for overlaps", async () => {
+        mockBookingFindUnique.mockResolvedValue(
+          createMockBooking({ id: "booking-1", status: "CONFIRMED" })
+        );
+        mockBookingFindFirst.mockResolvedValue(clash);
+        mockBookingUpdate.mockResolvedValue(
+          createMockBooking({ status: "CHECKED_IN" })
+        );
+
+        const result = await updateBooking("booking-1", { status: "CHECKED_IN" });
+
+        expect(mockBookingFindFirst).not.toHaveBeenCalled();
+        expect(result.status).toBe("CHECKED_IN");
+      });
+
+      it("a Checked in -> Cancelled edit does not query for overlaps", async () => {
+        mockBookingFindUnique.mockResolvedValue(
+          createMockBooking({ id: "booking-1", status: "CHECKED_IN" })
+        );
+        mockBookingFindFirst.mockResolvedValue(clash);
+        mockBookingUpdate.mockResolvedValue(
+          createMockBooking({ status: "CANCELLED" })
+        );
+
+        const result = await updateBooking("booking-1", { status: "CANCELLED" });
+
+        expect(mockBookingFindFirst).not.toHaveBeenCalled();
+        expect(result.status).toBe("CANCELLED");
+      });
+
+      it("an edit of a Cancelled booking that changes no status, date or room does not query for overlaps", async () => {
+        mockBookingFindUnique.mockResolvedValue(
+          createMockBooking({ id: "booking-1", status: "CANCELLED" })
+        );
+        mockBookingFindFirst.mockResolvedValue(clash);
+        mockBookingUpdate.mockResolvedValue(
+          createMockBooking({ status: "CANCELLED", guestName: "Renamed Guest" })
+        );
+
+        const result = await updateBooking("booking-1", {
+          guestName: "Renamed Guest",
+        });
+
+        expect(mockBookingFindFirst).not.toHaveBeenCalled();
+        expect(result.guestName).toBe("Renamed Guest");
+      });
+
+      it("an edit that repeats the current status does not query for overlaps", async () => {
+        mockBookingFindUnique.mockResolvedValue(
+          createMockBooking({ id: "booking-1", status: "CANCELLED" })
+        );
+        mockBookingFindFirst.mockResolvedValue(clash);
+        mockBookingUpdate.mockResolvedValue(
+          createMockBooking({ status: "CANCELLED", notes: "note" })
+        );
+
+        await updateBooking("booking-1", { status: "CANCELLED", notes: "note" });
+
+        expect(mockBookingFindFirst).not.toHaveBeenCalled();
+        expect(mockBookingUpdate).toHaveBeenCalled();
+      });
+    });
+  });
 });
