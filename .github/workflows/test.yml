@@ -6,8 +6,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   # Post-merge check of the exact merged SHA on main. Needed because strict
   # up-to-date is off on main, so the PR checks may have run on an older base.
+  # `agent-*` are scratch CI-rehearsal branches the team pushes before a PR.
+  # They are never PRs, and vercel.json keeps them from deploying.
   push:
-    branches: [main]
+    branches: [main, 'agent-*']
 
 # Cancel superseded PR runs. Push-to-main runs are not cancelled, so each
 # merged SHA keeps its post-merge check.
