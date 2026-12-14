@@ -377,3 +377,120 @@ describe("useBookingManagement", () => {
     });
   });
 });
+
+// AC3: a refused row action must not leave a rejected promise behind.
+// The mutation's onError (rollback + toast) lives in the mocked mutation
+// hooks and is not exercised here.
+describe("useBookingManagement row actions swallow a refused mutation", () => {
+  const refused = () => new Error("refused by the server");
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("checkInBooking resolves when the check-in mutation rejects", async () => {
+    mockCheckIn.mutateAsync.mockRejectedValueOnce(refused());
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(result.current.checkInBooking("b-1")).resolves.toBeUndefined();
+    });
+    expect(mockCheckIn.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockCheckIn.mutateAsync).toHaveBeenCalledWith("b-1");
+  });
+
+  it("checkOutBooking resolves when the check-out mutation rejects", async () => {
+    mockCheckOut.mutateAsync.mockRejectedValueOnce(refused());
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(result.current.checkOutBooking("b-1")).resolves.toBeUndefined();
+    });
+    expect(mockCheckOut.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockCheckOut.mutateAsync).toHaveBeenCalledWith("b-1");
+  });
+
+  it("undoCheckOutBooking resolves when the undo-check-out mutation rejects", async () => {
+    mockUndoCheckOut.mutateAsync.mockRejectedValueOnce(refused());
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(
+        result.current.undoCheckOutBooking("b-1")
+      ).resolves.toBeUndefined();
+    });
+    expect(mockUndoCheckOut.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockUndoCheckOut.mutateAsync).toHaveBeenCalledWith("b-1");
+  });
+
+  it("undoCancelBooking resolves when the undo-cancel mutation rejects", async () => {
+    mockUndoCancel.mutateAsync.mockRejectedValueOnce(refused());
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(
+        result.current.undoCancelBooking("b-1")
+      ).resolves.toBeUndefined();
+    });
+    expect(mockUndoCancel.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockUndoCancel.mutateAsync).toHaveBeenCalledWith("b-1");
+  });
+
+  it("cancelBooking resolves when the cancel mutation rejects", async () => {
+    mockCancel.mutateAsync.mockRejectedValueOnce(refused());
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(
+        result.current.cancelBooking("b-1", "guest requested")
+      ).resolves.toBeUndefined();
+    });
+    expect(mockCancel.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockCancel.mutateAsync).toHaveBeenCalledWith({
+      id: "b-1",
+      reason: "guest requested",
+    });
+  });
+
+  it("togglePayment resolves when the toggle-payment mutation rejects", async () => {
+    mockTogglePayment.mutateAsync.mockRejectedValueOnce(refused());
+    const b = makeBooking({ id: "b-toggle" });
+    const { result } = setup();
+
+    await act(async () => {
+      await expect(result.current.togglePayment(b)).resolves.toBeUndefined();
+    });
+    expect(mockTogglePayment.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(mockTogglePayment.mutateAsync).toHaveBeenCalledWith("b-toggle");
+  });
+
+  it("guard: submitBooking (create) still rejects and keeps the booking dialog open", async () => {
+    mockCreate.mutateAsync.mockRejectedValueOnce(refused());
+    const { result } = setup();
+    act(() => result.current.openCreateDialog());
+
+    await act(async () => {
+      await expect(result.current.submitBooking(createInput)).rejects.toThrow(
+        "refused by the server"
+      );
+    });
+    expect(mockCreate.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(result.current.bookingDialogOpen).toBe(true);
+  });
+
+  it("guard: submitBooking (update) still rejects and keeps the booking dialog open on the booking", async () => {
+    mockUpdate.mutateAsync.mockRejectedValueOnce(refused());
+    const existing = makeBooking({ id: "b-existing" });
+    const { result } = setup();
+    act(() => result.current.openEditDialog(existing));
+
+    await act(async () => {
+      await expect(result.current.submitBooking(createInput)).rejects.toThrow(
+        "refused by the server"
+      );
+    });
+    expect(mockUpdate.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(result.current.bookingDialogOpen).toBe(true);
+    expect(result.current.selectedBooking).toBe(existing);
+  });
+});
