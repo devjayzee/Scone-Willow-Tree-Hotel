@@ -1,0 +1,2 @@
+# Gitignored files copied into new worktrees. The user decides whether to add .env files.
+/node_modules/
