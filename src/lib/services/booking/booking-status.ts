@@ -9,11 +9,17 @@ import {
   type AuditActionType,
 } from "../audit-service";
 import { bookingSelectFields } from "./booking-constants";
-import { validateStatusTransition } from "./booking-utils";
+import {
+  assertRoomAvailable,
+  isOccupyingStatus,
+  validateStatusTransition,
+} from "./booking-utils";
 
 type StatusTransitionBooking = {
   id: string;
   status: BookingStatus;
+  roomId: string;
+  checkIn: Date;
   checkOut: Date;
   bookingRef: string;
   guestName: string;
@@ -36,6 +42,8 @@ async function transitionBookingStatus(
     select: {
       id: true,
       status: true,
+      roomId: true,
+      checkIn: true,
       checkOut: true,
       bookingRef: true,
       guestName: true,
@@ -49,6 +57,17 @@ async function transitionBookingStatus(
   validateStatusTransition(booking.status, targetStatus);
 
   opts.preUpdate?.(booking);
+
+  // Returning to an occupying status takes the room back: refuse if
+  // another booking holds it for these dates.
+  if (!isOccupyingStatus(booking.status) && isOccupyingStatus(targetStatus)) {
+    await assertRoomAvailable(
+      booking.roomId,
+      booking.checkIn,
+      booking.checkOut,
+      id
+    );
+  }
 
   const updatedBooking = await prisma.booking.update({
     where: { id },
@@ -73,7 +92,7 @@ async function transitionBookingStatus(
   return updatedBooking;
 }
 
-function assertCheckoutNotPassed(
+export function assertCheckoutNotPassed(
   checkOut: Date,
   message: string
 ): void {
@@ -87,12 +106,22 @@ function assertCheckoutNotPassed(
 /**
  * Check in a booking
  * @throws NotFoundError if booking not found
- * @throws BusinessRuleError if booking cannot be checked in
+ * @throws BusinessRuleError if booking cannot be checked in, or it is Checked out
+ *   and its checkout date has passed
+ * @throws ConflictError if the booking is Checked out and its room is now taken for its dates
  */
 export async function checkInBooking(id: string, performedBy?: string) {
   return transitionBookingStatus(id, "CHECKED_IN", {
     performedBy,
     auditAction: AuditAction.BOOKING_CHECKED_IN,
+    preUpdate: (booking) => {
+      if (booking.status === "CHECKED_OUT") {
+        assertCheckoutNotPassed(
+          booking.checkOut,
+          "Cannot check in after the checkout date has passed"
+        );
+      }
+    },
   });
 }
 
@@ -168,6 +197,7 @@ export async function togglePaymentStatus(id: string, performedBy?: string) {
  * Only allowed if the checkout date has not passed yet.
  * @throws NotFoundError if booking not found
  * @throws BusinessRuleError if checkout date has passed or status transition is invalid
+ * @throws ConflictError if the room is now taken for the booking's dates
  */
 export async function undoCheckOutBooking(id: string, performedBy?: string) {
   return transitionBookingStatus(id, "CHECKED_IN", {
@@ -187,6 +217,7 @@ export async function undoCheckOutBooking(id: string, performedBy?: string) {
  * Only allowed if the checkout date has not passed yet.
  * @throws NotFoundError if booking not found
  * @throws BusinessRuleError if checkout date has passed or status transition is invalid
+ * @throws ConflictError if the room is now taken for the booking's dates
  */
 export async function undoCancelBooking(id: string, performedBy?: string) {
   return transitionBookingStatus(id, "CONFIRMED", {

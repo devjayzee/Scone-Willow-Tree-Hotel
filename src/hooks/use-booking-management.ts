@@ -147,7 +147,11 @@ export function useBookingManagement({
   // Check in a booking
   const checkInBooking = useCallback(
     async (bookingId: string) => {
-      await checkInMutation.mutateAsync(bookingId);
+      try {
+        await checkInMutation.mutateAsync(bookingId);
+      } catch {
+        // Error is handled by the mutation's onError
+      }
     },
     [checkInMutation]
   );
@@ -155,7 +159,11 @@ export function useBookingManagement({
   // Check out a booking
   const checkOutBooking = useCallback(
     async (bookingId: string) => {
-      await checkOutMutation.mutateAsync(bookingId);
+      try {
+        await checkOutMutation.mutateAsync(bookingId);
+      } catch {
+        // Error is handled by the mutation's onError
+      }
     },
     [checkOutMutation]
   );
@@ -163,7 +171,11 @@ export function useBookingManagement({
   // Undo checkout (revert to checked-in)
   const undoCheckOutBooking = useCallback(
     async (bookingId: string) => {
-      await undoCheckOutMutation.mutateAsync(bookingId);
+      try {
+        await undoCheckOutMutation.mutateAsync(bookingId);
+      } catch {
+        // Error is handled by the mutation's onError
+      }
     },
     [undoCheckOutMutation]
   );
@@ -171,7 +183,11 @@ export function useBookingManagement({
   // Undo cancellation (revert to confirmed)
   const undoCancelBooking = useCallback(
     async (bookingId: string) => {
-      await undoCancelMutation.mutateAsync(bookingId);
+      try {
+        await undoCancelMutation.mutateAsync(bookingId);
+      } catch {
+        // Error is handled by the mutation's onError
+      }
     },
     [undoCancelMutation]
   );
@@ -179,7 +195,11 @@ export function useBookingManagement({
   // Cancel a booking
   const cancelBooking = useCallback(
     async (bookingId: string, reason?: string) => {
-      await cancelMutation.mutateAsync({ id: bookingId, reason });
+      try {
+        await cancelMutation.mutateAsync({ id: bookingId, reason });
+      } catch {
+        // Error is handled by the mutation's onError
+      }
     },
     [cancelMutation]
   );
@@ -187,7 +207,11 @@ export function useBookingManagement({
   // Toggle payment status
   const togglePayment = useCallback(
     async (booking: Booking) => {
-      await togglePaymentMutation.mutateAsync(booking.id);
+      try {
+        await togglePaymentMutation.mutateAsync(booking.id);
+      } catch {
+        // Error is handled by the mutation's onError
+      }
     },
     [togglePaymentMutation]
   );
