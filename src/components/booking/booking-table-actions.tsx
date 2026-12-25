@@ -26,6 +26,7 @@ import type { Booking, BookingSummary } from "@/types/booking";
 
 export interface BookingTableActionsProps<T extends BookingSummary> {
   booking: T;
+  canDelete: boolean;
   onView: (booking: T) => void;
   onEdit: (booking: T) => void;
   onDelete: (booking: T) => void;
@@ -62,6 +63,7 @@ export function canUndoCancel<T extends BookingSummary>(booking: T): boolean {
  */
 export function BookingTableActions<T extends BookingSummary>({
   booking,
+  canDelete,
   onView,
   onEdit,
   onDelete,
@@ -155,19 +157,19 @@ export function BookingTableActions<T extends BookingSummary>({
             Cancel Booking
           </DropdownMenuItem>
         )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onClick={() => onDelete(booking)}
-          disabled={booking.status !== "CANCELLED"}
-          className={
-            booking.status === "CANCELLED"
-              ? "text-red-600 focus:text-red-600"
-              : "text-gray-400 cursor-not-allowed"
-          }
-        >
-          <Trash2 className="mr-2 h-4 w-4" />
-          Delete
-        </DropdownMenuItem>
+        {canDelete &&
+          (booking.status === "CANCELLED" || booking.status === "CHECKED_OUT") && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => onDelete(booking)}
+                className="text-red-600 focus:text-red-600"
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Delete
+              </DropdownMenuItem>
+            </>
+          )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

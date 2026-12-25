@@ -4,7 +4,18 @@ import { defineConfig, devices } from "@playwright/test";
 // chunk-load regressions that curl and vitest can't see. Deliberately
 // scoped to render + hydration checks; full form-submit flows need a
 // live DB and belong in a follow-up.
-const BASE_URL = process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000";
+//
+// PORT picks the local port, 3000 when unset or empty. PLAYWRIGHT_BASE_URL,
+// when set and non-empty, points the run at an existing server instead.
+const rawPort = process.env.PORT || "3000";
+const PORT = Number(rawPort);
+if (!/^\d+$/.test(rawPort) || PORT < 1 || PORT > 65535) {
+  throw new Error(
+    `Invalid PORT "${rawPort}": expected a whole number from 1 to 65535.`,
+  );
+}
+const LOCAL_URL = `http://localhost:${PORT}`;
+const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || LOCAL_URL;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -34,14 +45,15 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"] },
     },
   ],
-  // Boot the built app on port 3000 unless one is already running
-  // (dev machine). CI passes PLAYWRIGHT_BASE_URL and skips this block
-  // when it's already pointed at a running server.
+  // Boot the built app on PORT (3000 by default) unless one is already
+  // running (dev machine). CI's Smoke job uses this block; it is skipped
+  // only when PLAYWRIGHT_BASE_URL points at a running server. The port is
+  // passed to `next start` explicitly because it exits on an empty PORT.
   webServer: process.env.PLAYWRIGHT_BASE_URL
     ? undefined
     : {
-        command: "npm run start",
-        url: "http://localhost:3000",
+        command: `npm run start -- -p ${PORT}`,
+        url: LOCAL_URL,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
       },

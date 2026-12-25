@@ -14,6 +14,7 @@ import { BookingTableActions } from "./booking-table-actions";
 
 interface BookingTableProps<T extends BookingSummary> {
   bookings: T[];
+  canDelete: boolean;
   onView: (booking: T) => void;
   onEdit: (booking: T) => void;
   onDelete: (booking: T) => void;
@@ -27,6 +28,7 @@ interface BookingTableProps<T extends BookingSummary> {
 
 export function BookingTable<T extends BookingSummary>({
   bookings,
+  canDelete,
   onView,
   onEdit,
   onDelete,
@@ -100,7 +102,7 @@ export function BookingTable<T extends BookingSummary>({
               </div>
               <div className="flex items-center gap-2">
                 <BookingStatusBadge status={booking.status} />
-                <BookingTableActions booking={booking} {...actionHandlers} />
+                <BookingTableActions booking={booking} canDelete={canDelete} {...actionHandlers} />
               </div>
             </div>
 
@@ -197,7 +199,7 @@ export function BookingTable<T extends BookingSummary>({
                 </td>
                 <td className="px-6 py-4">
                   <div className="flex justify-end">
-                    <BookingTableActions booking={booking} {...actionHandlers} />
+                    <BookingTableActions booking={booking} canDelete={canDelete} {...actionHandlers} />
                   </div>
                 </td>
               </tr>
