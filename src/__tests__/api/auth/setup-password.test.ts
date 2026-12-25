@@ -136,7 +136,7 @@ describe("POST /api/auth/setup-password", () => {
 
 describe("POST /api/auth/setup-password content type", () => {
   const goodBody = { token: "raw-token", password: "NewStr0ng!Pass" };
-  const withType = (contentType: string | null, body: string | Blob) => {
+  const withType = (contentType: string | null, body: BodyInit) => {
     const headers: Record<string, string> = {};
     if (contentType !== null) headers["Content-Type"] = contentType;
     return new Request("http://localhost/api/auth/setup-password", {
@@ -176,8 +176,10 @@ describe("POST /api/auth/setup-password content type", () => {
   });
 
   it("refuses a missing Content-Type with 415 and neither consumes nor trusts", async () => {
+    // Bytes imply no Content-Type (a string would add text/plain), and unlike
+    // a jsdom Blob, Node's Request can read them.
     const response = await POST(
-      withType(null, new Blob([JSON.stringify(goodBody)]))
+      withType(null, new TextEncoder().encode(JSON.stringify(goodBody)))
     );
 
     expect(response.status).toBe(415);
