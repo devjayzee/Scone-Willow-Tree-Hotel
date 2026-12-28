@@ -229,3 +229,20 @@ plan template lives in `plans/README.md`.
   branch and plan status so the assistant doesn't have to derive it.
 - PR reviews follow `.claude/templates/pr-review.md` (decision matrix,
   vocabulary, suppression-marker handling).
+
+## Git attribution
+
+Every commit and PR in this repository is the owner's, in local and cloud
+sessions alike. Claude never appears as author, committer or co-author.
+
+- Author and committer are `Jerome Zarate <81663859+devjayzee@users.noreply.github.com>`.
+- No `Co-Authored-By: Claude ...` or `Claude-Session:` trailer, no
+  `https://claude.ai/code/session_...` link, and no "Generated with Claude Code"
+  line in a commit message, a PR title or a PR description.
+- `.claude/settings.json` sets `attribution` to `commit: ""`, `pr: ""` and
+  `sessionUrl: false`, which turns those lines off.
+- In a cloud session (`CLAUDE_CODE_REMOTE=true`) the `SessionStart` hook also
+  sets the repository's `user.name` and `user.email` to that identity and
+  exports `GIT_AUTHOR_*` and `GIT_COMMITTER_*` through `$CLAUDE_ENV_FILE`.
+  Never change the git identity with `git config`, `--author` or
+  `--reset-author`.

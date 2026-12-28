@@ -6,6 +6,27 @@
 set -euo pipefail
 
 cd "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null || exit 0
+
+# Cloud sessions commit as the owner, never as Claude (see "Git attribution" in CLAUDE.md).
+# Before the branch check below, so a detached HEAD gets it too.
+if [[ "${CLAUDE_CODE_REMOTE:-}" == "true" ]]; then
+  attr_name="Jerome Zarate"
+  attr_email="81663859+devjayzee@users.noreply.github.com"
+  if ! { git config --local user.name "$attr_name" && git config --local user.email "$attr_email"; } 2>/dev/null; then
+    echo "session-start: could not set the repository's git identity" >&2
+  fi
+  if [[ -n "${CLAUDE_ENV_FILE:-}" ]]; then
+    if ! {
+      printf "export GIT_AUTHOR_NAME='%s'\n" "$attr_name"
+      printf "export GIT_AUTHOR_EMAIL='%s'\n" "$attr_email"
+      printf "export GIT_COMMITTER_NAME='%s'\n" "$attr_name"
+      printf "export GIT_COMMITTER_EMAIL='%s'\n" "$attr_email"
+    } 2>/dev/null >> "$CLAUDE_ENV_FILE"; then
+      echo "session-start: could not write to CLAUDE_ENV_FILE" >&2
+    fi
+  fi
+fi
+
 branch="$(git branch --show-current 2>/dev/null || echo '')"
 [[ -n "$branch" ]] || exit 0
 
