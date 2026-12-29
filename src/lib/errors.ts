@@ -35,10 +35,12 @@ export class NotFoundError extends AppError {
  * Thrown when an operation conflicts with existing data.
  * Maps to HTTP 409 Conflict.
  * Examples: duplicate unique field, concurrent modification
+ * `code` defaults to "CONFLICT"; a caller that needs the client to tell its
+ * 409 apart passes its own (e.g. "STALE_WRITE").
  */
 export class ConflictError extends AppError {
-  constructor(message: string = "Resource conflict") {
-    super(message, 409, "CONFLICT");
+  constructor(message: string = "Resource conflict", code: string = "CONFLICT") {
+    super(message, 409, code);
   }
 }
 

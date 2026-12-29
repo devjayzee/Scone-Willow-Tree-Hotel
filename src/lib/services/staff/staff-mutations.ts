@@ -282,7 +282,8 @@ export async function updateStaff(
       error.code === "P2025"
     ) {
       throw new ConflictError(
-        "This account changed while you were editing. Try again."
+        "This account changed while you were editing. Try again.",
+        "STALE_WRITE"
       );
     }
     throw error;
@@ -343,11 +344,14 @@ export interface DeleteStaffResult {
 
 /**
  * Delete a staff member
- * - If staff has any bookings, deactivates instead of deleting
+ * - If staff has any bookings, deactivates instead of deleting (a Pending
+ *   member stays Pending with its links cancelled; a set-up member who is
+ *   already inactive is left alone)
  * - Prevents self-deletion
  * @throws NotFoundError if staff member not found
  * @throws BusinessRuleError if attempting to delete own account
- * @throws ConflictError if a booking is created between the check and the delete
+ * @throws ConflictError if a booking is created between the check and the delete,
+ *   or (code STALE_WRITE) the row changed or was deleted after it was read
  */
 export async function deleteStaff(
   id: string,
@@ -369,9 +373,20 @@ export async function deleteStaff(
 
   // If staff has any bookings, deactivate instead of delete
   if (staff._count.bookings > 0) {
+    // A set-up member who is already inactive has nothing left to deactivate:
+    // no revocation, no write (so no tokenVersion bump) and no audit row. A
+    // Pending member is inactive too (ADR-006) but still has links to cancel.
+    if (!staff.setupPending && !staff.isActive) {
+      return {
+        deleted: false,
+        deactivated: false,
+        message: "Staff already inactive (has bookings)",
+      };
+    }
+
     await revokeTrustedDevices(staff.email);
     // Both writes bump tokenVersion, as in updateStaff (any isActive change
-    // ends old sessions). Harmless if the row is already inactive.
+    // ends old sessions); the guard above means each one is a real change.
     let voidedCount = 0;
     try {
       if (staff.setupPending) {
@@ -382,27 +397,33 @@ export async function deleteStaff(
           const voided =
             (await voidActiveTokens(id, "SETUP", tx)) +
             (await voidActiveTokens(id, "RESET", tx));
+          // Pinned like updateStaff: the where holds the setupPending the
+          // branch was chosen from. A P2025 leaves the callback, so the
+          // voids above roll back with it.
           await tx.user.update({
-            where: { id },
+            where: { id, setupPending: true },
             data: { isActive: false, tokenVersion: { increment: 1 } },
           });
           return voided;
         });
       } else {
         await prisma.user.update({
-          where: { id },
+          where: { id, setupPending: false, isActive: true },
           data: { isActive: false, tokenVersion: { increment: 1 } },
         });
       }
     } catch (error) {
-      // Deleted by another request after the read above. P2025 only means
-      // "gone" because these writes use a bare where: { id }; with a state
-      // guard it would mean "changed" and should be a 409 like updateStaff.
+      // The pins match no row (P2025) when another request changed
+      // setupPending or isActive, or deleted the row, after the read above.
+      // Always a 409 like updateStaff, never a 404: no second read.
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === "P2025"
       ) {
-        throw new NotFoundError("Staff not found");
+        throw new ConflictError(
+          "This account changed while you were deleting. Try again.",
+          "STALE_WRITE"
+        );
       }
       throw error;
     }
@@ -434,7 +455,9 @@ export async function deleteStaff(
     return {
       deleted: false,
       deactivated: true,
-      message: "Staff deactivated (has bookings)",
+      message: staff.setupPending
+        ? "Invite cancelled (has bookings)"
+        : "Staff deactivated (has bookings)",
     };
   }
 

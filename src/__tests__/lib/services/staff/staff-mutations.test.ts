@@ -346,6 +346,74 @@ describe("Staff Mutations", () => {
         expect((error as Error).message).toBe(staleMessage);
         expect(createAuditLog).not.toHaveBeenCalled();
       });
+
+      it("the stale-write ConflictError carries code STALE_WRITE with status 409 and the same message", async () => {
+        mockUserFindUnique.mockResolvedValue(existingStaff);
+        mockUserUpdate.mockRejectedValue(
+          new Prisma.PrismaClientKnownRequestError("No record", {
+            code: "P2025",
+            clientVersion: "x",
+          })
+        );
+
+        const error = await updateStaff(
+          "staff-1",
+          { isActive: false },
+          "gm-1"
+        ).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ConflictError);
+        const conflict = error as InstanceType<typeof ConflictError>;
+        expect(conflict.code).toBe("STALE_WRITE");
+        expect(conflict.statusCode).toBe(409);
+        expect(conflict.message).toBe(staleMessage);
+      });
+
+      it("a name edit from a stale set-up read that meets another GM's access reset is a 409 STALE_WRITE with no audit", async () => {
+        // Read: set up and active. By the write, an access reset made the row
+        // Pending, so where { setupPending: false } matches no row (P2025).
+        mockUserFindUnique.mockResolvedValue(existingStaff);
+        mockUserUpdate.mockRejectedValue(
+          new Prisma.PrismaClientKnownRequestError("No record", {
+            code: "P2025",
+            clientVersion: "x",
+          })
+        );
+
+        const error = await updateStaff(
+          "staff-1",
+          { firstName: "Johnny" },
+          "gm-1"
+        ).catch((e: unknown) => e);
+
+        expect(whereOf()).toEqual({ id: "staff-1", setupPending: false });
+        expect(error).toBeInstanceOf(ConflictError);
+        const conflict = error as InstanceType<typeof ConflictError>;
+        expect(conflict.code).toBe("STALE_WRITE");
+        expect(conflict.statusCode).toBe(409);
+        expect(createAuditLog).not.toHaveBeenCalled();
+      });
+
+      it("guard: 'Email already exists' stays code CONFLICT, not STALE_WRITE", async () => {
+        mockUserFindUnique
+          .mockResolvedValueOnce(existingStaff)
+          .mockResolvedValueOnce(
+            createMockStaff({ id: "staff-2", email: "taken@sconewillowtree.com" })
+          );
+
+        const error = await updateStaff(
+          "staff-1",
+          { email: "taken@sconewillowtree.com" },
+          "gm-1"
+        ).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ConflictError);
+        const conflict = error as InstanceType<typeof ConflictError>;
+        expect(conflict.message).toBe("Email already exists");
+        expect(conflict.code).toBe("CONFLICT");
+        expect(conflict.statusCode).toBe(409);
+        expect(mockUserUpdate).not.toHaveBeenCalled();
+      });
     });
 
     describe("isActive changes end old sessions (tokenVersion bump)", () => {
@@ -1629,7 +1697,7 @@ describe("Staff Mutations", () => {
       const result = await deleteStaff("staff-1", "current-user-id");
 
       expect(mockUserUpdate).toHaveBeenCalledWith({
-        where: { id: "staff-1" },
+        where: { id: "staff-1", setupPending: false, isActive: true },
         data: { isActive: false, tokenVersion: { increment: 1 } },
       });
       expect(mockUserDelete).not.toHaveBeenCalled();
@@ -1687,7 +1755,7 @@ describe("Staff Mutations", () => {
       it("voids SETUP and RESET tokens then deactivates without touching setupPending, in one transaction", async () => {
         const row = pendingWithBookings();
         mockUserFindUnique.mockResolvedValue(row);
-        mockUserUpdate.mockResolvedValue({ ...row, setupPending: false });
+        mockUserUpdate.mockResolvedValue(row);
 
         const result = await deleteStaff("staff-1", "gm-1");
 
@@ -1705,7 +1773,7 @@ describe("Staff Mutations", () => {
         expect(mockVoidActiveTokens).toHaveBeenCalledTimes(2);
         expect(mockTxUserUpdate).toHaveBeenCalledTimes(1);
         expect(mockTxUserUpdate).toHaveBeenCalledWith({
-          where: { id: "staff-1" },
+          where: { id: "staff-1", setupPending: true },
           data: { isActive: false, tokenVersion: { increment: 1 } },
         });
         expect(
@@ -1821,7 +1889,7 @@ describe("Staff Mutations", () => {
         await deleteStaff("staff-1", "gm-1");
 
         expect(mockUserUpdate).toHaveBeenCalledWith({
-          where: { id: "staff-1" },
+          where: { id: "staff-1", setupPending: false, isActive: true },
           data: { isActive: false, tokenVersion: { increment: 1 } },
         });
         expect(mockTransaction).not.toHaveBeenCalled();
@@ -1873,7 +1941,7 @@ describe("Staff Mutations", () => {
       });
       expect(mockUserDelete).not.toHaveBeenCalled();
       expect(mockUserUpdate).toHaveBeenCalledWith({
-        where: { id: "staff-1" },
+        where: { id: "staff-1", setupPending: false, isActive: true },
         data: { isActive: false, tokenVersion: { increment: 1 } },
       });
       expect(result).toEqual({
@@ -1951,7 +2019,7 @@ describe("Staff Mutations", () => {
         expect(createAuditLog).not.toHaveBeenCalled();
       });
 
-      it("P2025 from the deactivate update (plain write) becomes NotFoundError and writes no STAFF_DEACTIVATED audit", async () => {
+      it("P2025 from the deactivate update (plain write) becomes a STALE_WRITE ConflictError and writes no STAFF_DEACTIVATED audit", async () => {
         mockUserFindUnique.mockResolvedValue({
           ...createMockStaff({ id: "staff-1", setupPending: false }),
           _count: { bookings: 2 },
@@ -1962,13 +2030,18 @@ describe("Staff Mutations", () => {
           (e: unknown) => e
         );
 
-        expect(error).toBeInstanceOf(NotFoundError);
-        expect((error as Error).message).toBe("Staff not found");
+        expect(error).toBeInstanceOf(ConflictError);
+        expect((error as Error).message).toBe(
+          "This account changed while you were deleting. Try again."
+        );
+        expect((error as InstanceType<typeof ConflictError>).code).toBe(
+          "STALE_WRITE"
+        );
         expect(mockTransaction).not.toHaveBeenCalled();
         expect(createAuditLog).not.toHaveBeenCalled();
       });
 
-      it("P2025 from the deactivate update inside the pending transaction becomes NotFoundError and writes no audit", async () => {
+      it("P2025 from the deactivate update inside the pending transaction becomes a STALE_WRITE ConflictError and writes no audit", async () => {
         mockUserFindUnique.mockResolvedValue({
           ...createMockStaff({ id: "staff-1", isActive: false, setupPending: true }),
           _count: { bookings: 1 },
@@ -1981,8 +2054,13 @@ describe("Staff Mutations", () => {
 
         expect(mockTransaction).toHaveBeenCalledTimes(1);
         expect(mockTxUserUpdate).toHaveBeenCalledTimes(1);
-        expect(error).toBeInstanceOf(NotFoundError);
-        expect((error as Error).message).toBe("Staff not found");
+        expect(error).toBeInstanceOf(ConflictError);
+        expect((error as Error).message).toBe(
+          "This account changed while you were deleting. Try again."
+        );
+        expect((error as InstanceType<typeof ConflictError>).code).toBe(
+          "STALE_WRITE"
+        );
         expect(createAuditLog).not.toHaveBeenCalled();
       });
 
@@ -2060,6 +2138,283 @@ describe("Staff Mutations", () => {
         await expect(deleteStaff("staff-1", "gm-1")).rejects.toBe(other);
         expect(createAuditLog).not.toHaveBeenCalled();
       });
+
+      it("guard: P2003 from the hard delete keeps code CONFLICT, not STALE_WRITE", async () => {
+        mockUserFindUnique.mockResolvedValue(zeroBookings());
+        mockUserDelete.mockRejectedValue(
+          new Prisma.PrismaClientKnownRequestError("FK", {
+            code: "P2003",
+            clientVersion: "x",
+          })
+        );
+
+        const error = await deleteStaff("staff-1", "gm-1").catch(
+          (e: unknown) => e
+        );
+
+        expect(error).toBeInstanceOf(ConflictError);
+        expect((error as InstanceType<typeof ConflictError>).code).toBe("CONFLICT");
+      });
+    });
+
+    // ==========================================================
+    // AC1: the deactivate writes pin the state they were chosen
+    // from, and the branch is decided before any side effect.
+    // Rows: SA set up and active, SI set up and inactive,
+    // P Pending (setupPending true, isActive false), all with bookings.
+    // ==========================================================
+    describe("deactivating a member with bookings pins the state it was chosen from", () => {
+      const STALE_DELETE_MESSAGE =
+        "This account changed while you were deleting. Try again.";
+
+      const setUpActive = () => ({
+        ...createMockStaff({
+          id: "staff-1",
+          role: "MANAGER",
+          tokenVersion: 7,
+          isActive: true,
+          setupPending: false,
+          updatedAt: new Date("2025-03-04"),
+        }),
+        _count: { bookings: 2 },
+      });
+      const setUpInactive = () => ({
+        ...createMockStaff({
+          id: "staff-1",
+          role: "MANAGER",
+          tokenVersion: 7,
+          isActive: false,
+          setupPending: false,
+        }),
+        _count: { bookings: 2 },
+      });
+      const pending = () => ({
+        ...createMockStaff({
+          id: "staff-1",
+          role: "MANAGER",
+          tokenVersion: 4,
+          isActive: false,
+          setupPending: true,
+        }),
+        _count: { bookings: 3 },
+      });
+
+      const p2025 = () =>
+        new Prisma.PrismaClientKnownRequestError("No record", {
+          code: "P2025",
+          clientVersion: "x",
+        });
+
+      const auditActions = () =>
+        vi.mocked(createAuditLog).mock.calls.map((c) => c[1]);
+
+      // Cond. 1: branch order
+      it("a Pending member with bookings goes to the pending branch, not to 'already inactive', although isActive is false", async () => {
+        mockUserFindUnique.mockResolvedValue(pending());
+        mockUserUpdate.mockResolvedValue(pending());
+
+        const result = await deleteStaff("staff-1", "gm-1");
+
+        expect(mockTransaction).toHaveBeenCalledTimes(1);
+        expect(mockVoidActiveTokens).toHaveBeenCalledTimes(2);
+        expect(mockTxUserUpdate).toHaveBeenCalledTimes(1);
+        expect(result).toEqual({
+          deleted: false,
+          deactivated: true,
+          message: "Invite cancelled (has bookings)",
+        });
+      });
+
+      it("a Pending member with bookings still writes both audit rows (deactivated, links cancelled)", async () => {
+        mockUserFindUnique.mockResolvedValue(pending());
+        mockUserUpdate.mockResolvedValue(pending());
+        mockVoidActiveTokens.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
+
+        await deleteStaff("staff-1", "gm-1");
+
+        expect(auditActions()).toEqual([
+          "STAFF_DEACTIVATED",
+          "STAFF_TOKENS_VOIDED",
+        ]);
+      });
+
+      // Cond. 2: SI with bookings, nothing called
+      it("a set-up, already inactive member with bookings gets 'Staff already inactive (has bookings)' and deactivated false", async () => {
+        mockUserFindUnique.mockResolvedValue(setUpInactive());
+
+        const result = await deleteStaff("staff-1", "gm-1");
+
+        expect(result).toEqual({
+          deleted: false,
+          deactivated: false,
+          message: "Staff already inactive (has bookings)",
+        });
+      });
+
+      it("a set-up, already inactive member with bookings is left alone: no revocation, transaction, write, void, delete or audit", async () => {
+        mockUserFindUnique.mockResolvedValue(setUpInactive());
+
+        await deleteStaff("staff-1", "gm-1");
+
+        expect(mockRevokeTrustedDevices).not.toHaveBeenCalled();
+        expect(mockTransaction).not.toHaveBeenCalled();
+        expect(mockUserUpdate).not.toHaveBeenCalled();
+        expect(mockTxUserUpdate).not.toHaveBeenCalled();
+        expect(mockVoidActiveTokens).not.toHaveBeenCalled();
+        expect(mockUserDelete).not.toHaveBeenCalled();
+        expect(createAuditLog).not.toHaveBeenCalled();
+      });
+
+      // Cond. 3 and 4 (the exact pins) are asserted by the existing tests
+      // "should deactivate staff member when they have bookings", "guard: a
+      // set-up account keeps the plain update…" and "voids SETUP and RESET
+      // tokens then deactivates…", whose `where` is now the pinned one.
+
+      // Cond. 5: races refused
+      it.each([
+        [
+          "set up and active (another GM deactivated or deleted it, or an access reset made it Pending)",
+          setUpActive,
+        ],
+        ["Pending (the invitee redeemed the link, so it is now set up)", pending],
+      ])(
+        "%s: a P2025 from the pinned write is a 409 STALE_WRITE ConflictError with the deleting message",
+        async (_label, row) => {
+          mockUserFindUnique.mockResolvedValue(row());
+          mockUserUpdate.mockRejectedValue(p2025());
+
+          const error = await deleteStaff("staff-1", "gm-1").catch(
+            (e: unknown) => e
+          );
+
+          expect(error).toBeInstanceOf(ConflictError);
+          const conflict = error as InstanceType<typeof ConflictError>;
+          expect(conflict.statusCode).toBe(409);
+          expect(conflict.code).toBe("STALE_WRITE");
+          expect(conflict.message).toBe(STALE_DELETE_MESSAGE);
+        }
+      );
+
+      it("a set-up active write that finds the row Pending is not retried as a pending write", async () => {
+        mockUserFindUnique.mockResolvedValue(setUpActive());
+        mockUserUpdate.mockRejectedValue(p2025());
+
+        await deleteStaff("staff-1", "gm-1").catch(() => undefined);
+
+        expect(mockUserUpdate).toHaveBeenCalledTimes(1);
+        expect(mockTransaction).not.toHaveBeenCalled();
+        expect(mockVoidActiveTokens).not.toHaveBeenCalled();
+        expect(mockUserFindUnique).toHaveBeenCalledTimes(1);
+      });
+
+      it("a Pending write that finds the row set up is not retried as a plain write", async () => {
+        mockUserFindUnique.mockResolvedValue(pending());
+        mockUserUpdate.mockRejectedValue(p2025());
+
+        await deleteStaff("staff-1", "gm-1").catch(() => undefined);
+
+        expect(mockTransaction).toHaveBeenCalledTimes(1);
+        expect(mockUserUpdate).toHaveBeenCalledTimes(1);
+        expect(mockUserFindUnique).toHaveBeenCalledTimes(1);
+      });
+
+      // Cond. 6: no audit and no void audit on a 409
+      it.each([
+        ["set up and active", setUpActive],
+        ["Pending", pending],
+      ])(
+        "%s: after a P2025 no audit row of either kind is written, even when the voids cancelled links",
+        async (_label, row) => {
+          mockUserFindUnique.mockResolvedValue(row());
+          mockUserUpdate.mockRejectedValue(p2025());
+          mockVoidActiveTokens.mockResolvedValue(2);
+
+          await deleteStaff("staff-1", "gm-1").catch(() => undefined);
+
+          expect(createAuditLog).not.toHaveBeenCalled();
+        }
+      );
+
+      // Cond. 7: rollback shape
+      it("guard: the Pending P2025 is thrown inside the transaction callback and only caught outside it", async () => {
+        mockUserFindUnique.mockResolvedValue(pending());
+        mockUserUpdate.mockRejectedValue(p2025());
+        let callbackOutcome: PromiseSettledResult<unknown> | undefined;
+        mockTransaction.mockImplementationOnce(async (arg: unknown) => {
+          const run = (arg as (tx: typeof mockTxClient) => Promise<unknown>)(
+            mockTxClient
+          );
+          [callbackOutcome] = await Promise.allSettled([run]);
+          return run;
+        });
+
+        await deleteStaff("staff-1", "gm-1").catch(() => undefined);
+
+        expect(callbackOutcome?.status).toBe("rejected");
+        expect(
+          (callbackOutcome as PromiseRejectedResult).reason
+        ).toBeInstanceOf(Prisma.PrismaClientKnownRequestError);
+      });
+
+      it("guard: both voids take the transaction client and run before the pinned write, also when that write fails", async () => {
+        mockUserFindUnique.mockResolvedValue(pending());
+        mockUserUpdate.mockRejectedValue(p2025());
+
+        await deleteStaff("staff-1", "gm-1").catch(() => undefined);
+
+        expect(mockVoidActiveTokens).toHaveBeenCalledTimes(2);
+        expect(mockVoidActiveTokens).toHaveBeenCalledWith(
+          "staff-1",
+          "SETUP",
+          mockTxClient
+        );
+        expect(mockVoidActiveTokens).toHaveBeenCalledWith(
+          "staff-1",
+          "RESET",
+          mockTxClient
+        );
+        expect(
+          Math.max(...mockVoidActiveTokens.mock.invocationCallOrder)
+        ).toBeLessThan(mockTxUserUpdate.mock.invocationCallOrder[0]);
+      });
+
+      // Cond. 8: a Redis rejection is the same error object, not a 409
+      it.each([
+        ["set up and active", setUpActive],
+        ["Pending", pending],
+      ])(
+        "guard: %s: a Redis rejection is rethrown as the same error, not as a 409",
+        async (_label, row) => {
+          mockUserFindUnique.mockResolvedValue(row());
+          const redisDown = new Error("redis down");
+          mockRevokeTrustedDevices.mockRejectedValue(redisDown);
+
+          const error = await deleteStaff("staff-1", "gm-1").catch(
+            (e: unknown) => e
+          );
+
+          expect(error).toBe(redisDown);
+          expect(error).not.toBeInstanceOf(ConflictError);
+        }
+      );
+
+      // Cond. 9: a Prisma error with another code is not turned into a 409
+      it.each([
+        ["set up and active", setUpActive],
+        ["Pending", pending],
+      ])(
+        "guard: %s: a Prisma error with another code from the pinned write is rethrown unchanged, not a 409",
+        async (_label, row) => {
+          mockUserFindUnique.mockResolvedValue(row());
+          const other = new Prisma.PrismaClientKnownRequestError("Unreachable", {
+            code: "P1001",
+            clientVersion: "x",
+          });
+          mockUserUpdate.mockRejectedValue(other);
+
+          await expect(deleteStaff("staff-1", "gm-1")).rejects.toBe(other);
+        }
+      );
     });
   });
 });
