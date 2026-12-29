@@ -27,6 +27,16 @@ const nextConfig: NextConfig = {
   // the framework version.
   poweredByHeader: false,
 
+  // Without localPatterns, the /_next/image url check accepts any local path,
+  // which the server then fetches before checking it is an image. This narrows
+  // it to /logo.png (used by next/image in src/app/(auth)/layout.tsx and
+  // src/components/layout/sidebar.tsx) with no query string; Next also accepts
+  // its own /_next/static/media/ build files. A new image given as a string
+  // src needs its own pattern, and `next dev` throws on one that matches none.
+  images: {
+    localPatterns: [{ pathname: "/logo.png", search: "" }],
+  },
+
   async headers() {
     return [
       {
