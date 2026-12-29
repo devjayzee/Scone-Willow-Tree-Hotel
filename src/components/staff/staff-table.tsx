@@ -22,6 +22,7 @@ interface StaffTableProps {
   onDelete: (staff: Staff) => void;
   onToggleActive: (staff: Staff) => void;
   onResendInvite: (staff: Staff) => void;
+  isResendingInvite?: boolean;
 }
 
 type StaffStatus = "Pending" | "Active" | "Inactive";
@@ -42,6 +43,7 @@ export function StaffTable({
   onDelete,
   onToggleActive,
   onResendInvite,
+  isResendingInvite,
 }: StaffTableProps) {
   const {
     currentPage,
@@ -78,7 +80,10 @@ export function StaffTable({
           Edit
         </DropdownMenuItem>
         {staff.setupPending && (
-          <DropdownMenuItem onClick={() => onResendInvite(staff)}>
+          <DropdownMenuItem
+            disabled={isResendingInvite}
+            onClick={() => onResendInvite(staff)}
+          >
             <Send className="h-4 w-4 mr-2" aria-hidden="true" />
             Resend invite
           </DropdownMenuItem>

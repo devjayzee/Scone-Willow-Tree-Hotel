@@ -305,7 +305,7 @@ describe("staff mutation hooks", () => {
         expect(mockToastSuccess).not.toHaveBeenCalled();
       });
 
-      it("H2 (guard): no toast when there is no cached previous entry for the id", async () => {
+      it("H1: toasts once when an email was sent and the result is pending, with no cached entry for the id", async () => {
         await run(
           [makeStaff({ id: "someone-else", email: "wrong@example.com" })],
           makeStaff({
@@ -316,10 +316,11 @@ describe("staff mutation hooks", () => {
           { email: "right@example.com" }
         );
 
-        expect(mockToastSuccess).not.toHaveBeenCalled();
+        expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+        expect(mockToastSuccess).toHaveBeenCalledWith(TOAST);
       });
 
-      it("H2 (guard): no toast when the list is not cached at all", async () => {
+      it("H1: toasts once when an email was sent and the result is pending, with the list not cached at all", async () => {
         await run(
           undefined,
           makeStaff({
@@ -330,7 +331,75 @@ describe("staff mutation hooks", () => {
           { email: "right@example.com" }
         );
 
+        expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+        expect(mockToastSuccess).toHaveBeenCalledWith(TOAST);
+      });
+
+      // Condition 30: the rule is "the save sent an email and the returned row
+      // is Pending", not "the returned email differs from the cache".
+      it("C30: no toast for a name-only save whose pending result has an email that differs from the stale cache", async () => {
+        await run(
+          [makeStaff({ id: "u-1", email: "stale@example.com", setupPending: true, isActive: false })],
+          makeStaff({
+            id: "u-1",
+            firstName: "Ann",
+            email: "changed.by.other.gm@example.com",
+            setupPending: true,
+            isActive: false,
+          }),
+          { firstName: "Ann" }
+        );
+
         expect(mockToastSuccess).not.toHaveBeenCalled();
+      });
+
+      it("C30: toasts once when an email was sent and the pending result's email equals the cached one", async () => {
+        await run(
+          [makeStaff({ id: "u-1", email: "right@example.com", setupPending: true, isActive: false })],
+          makeStaff({
+            id: "u-1",
+            email: "right@example.com",
+            setupPending: true,
+            isActive: false,
+          }),
+          { email: "right@example.com" }
+        );
+
+        expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+        expect(mockToastSuccess).toHaveBeenCalledWith(TOAST);
+      });
+    });
+
+    // Condition 28 (mutation half) and 29: one error toast per failure, and
+    // the optimistic change is rolled back, whatever the code.
+    describe("errors with status and code", () => {
+      const apiError = (message: string, status: number, code?: string) =>
+        Object.assign(new Error(message), { status, code });
+
+      it.each([
+        [
+          "409 STALE_WRITE",
+          apiError("This account changed while you were editing. Try again.", 409, "STALE_WRITE"),
+        ],
+        ["409 CONFLICT", apiError("Email already exists", 409, "CONFLICT")],
+        ["429 with no code", apiError("Too many requests. Try again later.", 429)],
+        ["network TypeError", new TypeError("Failed to fetch")],
+      ])("%s: rolls back and shows exactly one error toast with the message", async (_label, error) => {
+        const snapshot = [makeStaff({ id: "u-1", lastName: "Smith" })];
+        queryClient.setQueryData<Staff[]>(staffKeys.list(), snapshot);
+        mockUpdateStaff.mockRejectedValue(error);
+
+        const { result } = renderHook(() => useUpdateStaff(), { wrapper });
+        await expect(
+          result.current.mutateAsync({ id: "u-1", data: { lastName: "Smythe" } })
+        ).rejects.toBe(error);
+
+        await waitFor(() => {
+          expect(mockToastError).toHaveBeenCalledTimes(1);
+        });
+        expect(mockToastError).toHaveBeenCalledWith(error.message);
+        expect(mockToastSuccess).not.toHaveBeenCalled();
+        expect(queryClient.getQueryData<Staff[]>(staffKeys.list())).toEqual(snapshot);
       });
     });
   });
@@ -341,7 +410,10 @@ describe("staff mutation hooks", () => {
       const drop = makeStaff({ id: "drop" });
       queryClient.setQueryData<Staff[]>(staffKeys.list(), [keep, drop]);
 
-      mockDeleteStaff.mockResolvedValue({ message: "ok" });
+      mockDeleteStaff.mockResolvedValue({
+        message: "Staff deleted successfully",
+        deactivated: false,
+      });
 
       const { result } = renderHook(() => useDeleteStaff(), { wrapper });
       const promise = result.current.mutateAsync("drop");
@@ -360,7 +432,10 @@ describe("staff mutation hooks", () => {
     it("uses the deactivated toast when the API reports deactivation", async () => {
       queryClient.setQueryData<Staff[]>(staffKeys.list(), [makeStaff({ id: "d-1" })]);
 
-      mockDeleteStaff.mockResolvedValue({ message: "deactivated", deactivated: true });
+      mockDeleteStaff.mockResolvedValue({
+        message: "Staff deactivated (has bookings)",
+        deactivated: true,
+      });
 
       const { result } = renderHook(() => useDeleteStaff(), { wrapper });
       await result.current.mutateAsync("d-1");
@@ -388,6 +463,165 @@ describe("staff mutation hooks", () => {
         expect(mockToastError).toHaveBeenCalledWith("delete failed");
       });
       expect(queryClient.getQueryData<Staff[]>(staffKeys.list())).toEqual(snapshot);
+    });
+
+    // Condition 17: the optimistic removal is decided by the cached row.
+    describe("optimistic list, by the cached row", () => {
+      function deferred<T>() {
+        let resolve!: (value: T) => void;
+        const promise = new Promise<T>((r) => {
+          resolve = r;
+        });
+        return { promise, resolve };
+      }
+
+      it("C17: keeps a cached row with bookings, unchanged, while the delete is in flight", async () => {
+        const other = makeStaff({ id: "other" });
+        const booked = makeStaff({ id: "booked", isActive: true, _count: { bookings: 2 } });
+        queryClient.setQueryData<Staff[]>(staffKeys.list(), [other, booked]);
+        const request = deferred<{ message: string; deactivated: boolean }>();
+        mockDeleteStaff.mockReturnValue(request.promise);
+
+        const { result } = renderHook(() => useDeleteStaff(), { wrapper });
+        const promise = result.current.mutateAsync("booked");
+
+        // mutationFn runs only after onMutate has finished.
+        await waitFor(() => {
+          expect(mockDeleteStaff).toHaveBeenCalledTimes(1);
+        });
+        expect(queryClient.getQueryData<Staff[]>(staffKeys.list())).toEqual([
+          makeStaff({ id: "other" }),
+          makeStaff({ id: "booked", isActive: true, _count: { bookings: 2 } }),
+        ]);
+
+        request.resolve({ message: "Staff deactivated (has bookings)", deactivated: true });
+        await promise;
+      });
+
+      it("C17: keeps a cached row with bookings after success, until the refetch replaces it", async () => {
+        const booked = makeStaff({ id: "booked", isActive: false, _count: { bookings: 1 } });
+        queryClient.setQueryData<Staff[]>(staffKeys.list(), [booked]);
+        mockDeleteStaff.mockResolvedValue({
+          message: "Staff already inactive (has bookings)",
+          deactivated: false,
+        });
+
+        const { result } = renderHook(() => useDeleteStaff(), { wrapper });
+        await result.current.mutateAsync("booked");
+
+        // invalidateWithRelated is mocked, so no refetch has replaced the cache.
+        expect(queryClient.getQueryData<Staff[]>(staffKeys.list())).toEqual([
+          makeStaff({ id: "booked", isActive: false, _count: { bookings: 1 } }),
+        ]);
+      });
+
+      it("C17: leaves the cache unchanged and does not throw when the id is not cached", async () => {
+        queryClient.setQueryData<Staff[]>(staffKeys.list(), [makeStaff({ id: "keep" })]);
+        mockDeleteStaff.mockResolvedValue({
+          message: "Staff deleted successfully",
+          deactivated: false,
+        });
+
+        const { result } = renderHook(() => useDeleteStaff(), { wrapper });
+        await result.current.mutateAsync("missing");
+
+        expect(queryClient.getQueryData<Staff[]>(staffKeys.list())).toEqual([
+          makeStaff({ id: "keep" }),
+        ]);
+      });
+
+      it("C17: leaves an uncached list undefined and does not throw", async () => {
+        mockDeleteStaff.mockResolvedValue({
+          message: "Staff deleted successfully",
+          deactivated: false,
+        });
+
+        const { result } = renderHook(() => useDeleteStaff(), { wrapper });
+        await result.current.mutateAsync("missing");
+
+        expect(queryClient.getQueryData(staffKeys.list())).toBeUndefined();
+      });
+
+      // Condition 18: a stale cache says "no bookings", the server disagrees.
+      it("C18: removes a 0-bookings row at once, then toasts the server's 'already inactive' message and invalidates", async () => {
+        const keep = makeStaff({ id: "keep" });
+        const stale = makeStaff({ id: "stale", isActive: false, _count: { bookings: 0 } });
+        queryClient.setQueryData<Staff[]>(staffKeys.list(), [keep, stale]);
+        const request = deferred<{ message: string; deactivated: boolean }>();
+        mockDeleteStaff.mockReturnValue(request.promise);
+
+        const { result } = renderHook(() => useDeleteStaff(), { wrapper });
+        const promise = result.current.mutateAsync("stale");
+
+        await waitFor(() => {
+          expect(mockDeleteStaff).toHaveBeenCalledTimes(1);
+        });
+        expect(queryClient.getQueryData<Staff[]>(staffKeys.list())).toEqual([
+          makeStaff({ id: "keep" }),
+        ]);
+
+        request.resolve({
+          message: "Staff already inactive (has bookings)",
+          deactivated: false,
+        });
+        await promise;
+
+        await waitFor(() => {
+          expect(mockInvalidateWithRelated).toHaveBeenCalledWith(queryClient, "staffs");
+        });
+        expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+        expect(mockToastSuccess).toHaveBeenCalledWith(
+          "Staff already inactive (has bookings)"
+        );
+      });
+    });
+
+    // Condition 20: exactly one success toast, the server's message as given.
+    // "Staff deleted successfully" and "Staff deactivated (has bookings)" are
+    // the two tests above.
+    it.each([
+      ["Invite cancelled (has bookings)", true],
+      ["Staff already inactive (has bookings)", false],
+    ])("C20: shows exactly one success toast with the server's message %j", async (message, deactivated) => {
+      queryClient.setQueryData<Staff[]>(staffKeys.list(), [
+        makeStaff({ id: "d-1", _count: { bookings: 3 } }),
+      ]);
+      const body = { message, deactivated };
+      mockDeleteStaff.mockResolvedValue(body);
+
+      const { result } = renderHook(() => useDeleteStaff(), { wrapper });
+      await result.current.mutateAsync("d-1");
+
+      await waitFor(() => {
+        expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+      });
+      expect(mockToastSuccess.mock.calls[0][0]).toBe(body.message);
+      expect(mockToastError).not.toHaveBeenCalled();
+    });
+
+    // Condition 19: every error restores a removed row and shows one toast.
+    it.each([
+      ["409 CONFLICT", "This staff member now has bookings. Try again.", 409, "CONFLICT"],
+      ["409 STALE_WRITE", "This account changed while you were deleting. Try again.", 409, "STALE_WRITE"],
+      ["404 NOT_FOUND", "Staff not found", 404, "NOT_FOUND"],
+      ["429 with no code", "Too many requests. Try again later.", 429, undefined],
+    ])("C19: %s restores the removed row and shows exactly one error toast with the server's error", async (_label, message, status, code) => {
+      const snapshot = [makeStaff({ id: "keep" }), makeStaff({ id: "drop" })];
+      queryClient.setQueryData<Staff[]>(staffKeys.list(), snapshot);
+      mockDeleteStaff.mockRejectedValue(Object.assign(new Error(message), { status, code }));
+
+      const { result } = renderHook(() => useDeleteStaff(), { wrapper });
+      await expect(result.current.mutateAsync("drop")).rejects.toThrow(message);
+
+      await waitFor(() => {
+        expect(mockToastError).toHaveBeenCalledTimes(1);
+      });
+      expect(mockToastError).toHaveBeenCalledWith(message);
+      expect(mockToastSuccess).not.toHaveBeenCalled();
+      expect(queryClient.getQueryData<Staff[]>(staffKeys.list())).toEqual([
+        makeStaff({ id: "keep" }),
+        makeStaff({ id: "drop" }),
+      ]);
     });
   });
 
@@ -443,6 +677,29 @@ describe("staff mutation hooks", () => {
         expect(mockToastError).toHaveBeenCalledWith("toggle failed");
       });
       expect(queryClient.getQueryData<Staff[]>(staffKeys.list())).toEqual(snapshot);
+    });
+
+    // Condition 31: the toggle shares updateStaff and is not affected.
+    it("C31: a 409 STALE_WRITE still rolls back and shows exactly one error toast with the server's message", async () => {
+      const snapshot = [makeStaff({ id: "t-1", isActive: true })];
+      queryClient.setQueryData<Staff[]>(staffKeys.list(), snapshot);
+      const message = "This account changed while you were editing. Try again.";
+      mockUpdateStaff.mockRejectedValue(
+        Object.assign(new Error(message), { status: 409, code: "STALE_WRITE" })
+      );
+
+      const { result } = renderHook(() => useToggleStaffActive(), { wrapper });
+      await expect(
+        result.current.mutateAsync({ id: "t-1", isActive: false })
+      ).rejects.toThrow(message);
+
+      await waitFor(() => {
+        expect(mockToastError).toHaveBeenCalledTimes(1);
+      });
+      expect(mockToastError).toHaveBeenCalledWith(message);
+      expect(queryClient.getQueryData<Staff[]>(staffKeys.list())).toEqual([
+        makeStaff({ id: "t-1", isActive: true }),
+      ]);
     });
   });
 
