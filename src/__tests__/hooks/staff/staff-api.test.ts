@@ -51,7 +51,16 @@ describe("staff-api", () => {
         email: "alice@example.com",
         role: "STAFF" as const,
       };
-      const created = { id: "s1", ...data };
+      // POST /api/staffs 201 body (contracts.md).
+      const created = {
+        id: "s1",
+        ...data,
+        isActive: false,
+        setupPending: true,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        inviteEmailSent: true,
+      };
       fetchSpy.mockResolvedValueOnce(jsonResponse(created, 201));
 
       const result = await createStaff(data);
@@ -62,6 +71,46 @@ describe("staff-api", () => {
         body: JSON.stringify(data),
       });
       expect(result).toEqual(created);
+    });
+
+    it("AC1: returns a 201 body with inviteEmailSent false as given, without throwing", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse(
+          {
+            id: "s1",
+            firstName: "Alice",
+            lastName: "Smith",
+            email: "alice@example.com",
+            role: "STAFF",
+            isActive: false,
+            setupPending: true,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            inviteEmailSent: false,
+          },
+          201,
+        ),
+      );
+
+      const result = await createStaff({
+        firstName: "Alice",
+        lastName: "Smith",
+        email: "alice@example.com",
+        role: "STAFF",
+      });
+
+      expect(result).toEqual({
+        id: "s1",
+        firstName: "Alice",
+        lastName: "Smith",
+        email: "alice@example.com",
+        role: "STAFF",
+        isActive: false,
+        setupPending: true,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        inviteEmailSent: false,
+      });
     });
 
     it("surfaces the server's error message on failure", async () => {
@@ -93,14 +142,26 @@ describe("staff-api", () => {
 
   describe("resendInvite", () => {
     it("POSTs to /api/staffs/:id/resend-invite", async () => {
-      fetchSpy.mockResolvedValueOnce(jsonResponse({ ok: true }));
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ ok: true, inviteEmailSent: true }),
+      );
 
       const result = await resendInvite("s1");
 
       expect(fetchSpy).toHaveBeenCalledWith("/api/staffs/s1/resend-invite", {
         method: "POST",
       });
-      expect(result).toEqual({ ok: true });
+      expect(result).toEqual({ ok: true, inviteEmailSent: true });
+    });
+
+    it("AC2: returns { ok: true, inviteEmailSent: false } as given, without throwing", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ ok: true, inviteEmailSent: false }),
+      );
+
+      const result = await resendInvite("s1");
+
+      expect(result).toEqual({ ok: true, inviteEmailSent: false });
     });
 
     it("surfaces the server's error message on failure", async () => {

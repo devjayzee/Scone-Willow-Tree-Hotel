@@ -49,8 +49,18 @@ export function useCreateStaff() {
       }
       toast.error(error.message);
     },
-    onSuccess: (staff) => {
-      toast.success(`Invite sent to ${staff.email}`);
+    onSuccess: (created, variables) => {
+      // A missing or non-boolean flag counts as a failed send.
+      const email =
+        typeof created.email === "string" ? created.email : variables.email;
+      if (created.inviteEmailSent === true) {
+        toast.success(`Invite sent to ${email}`);
+      } else {
+        toast.warning(
+          `${email} was added, but the invite email couldn't be sent. Use Resend invite to try again.`,
+          { duration: 10000 }
+        );
+      }
     },
     onSettled: () => {
       invalidateWithRelated(queryClient, "staffs");
@@ -64,8 +74,15 @@ export function useResendInvite() {
     onError: (error: Error) => {
       toast.error(error.message);
     },
-    onSuccess: () => {
-      toast.success("Invite resent");
+    onSuccess: (result) => {
+      if (result.inviteEmailSent === true) {
+        toast.success("Invite resent");
+      } else {
+        toast.error(
+          "The invite email couldn't be sent. Try Resend invite again later.",
+          { duration: 10000 }
+        );
+      }
     },
   });
 }

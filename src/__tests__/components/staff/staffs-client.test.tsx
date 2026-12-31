@@ -144,7 +144,12 @@ describe("StaffsClient Resend invite while a resend is in flight", () => {
   let fetchSpy: ReturnType<typeof vi.spyOn>;
 
   const okResponse = () =>
-    new Response(JSON.stringify({ ok: true }), {
+    new Response(JSON.stringify({ ok: true, inviteEmailSent: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  const emailNotSentResponse = () =>
+    new Response(JSON.stringify({ ok: true, inviteEmailSent: false }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -265,6 +270,44 @@ describe("StaffsClient Resend invite while a resend is in flight", () => {
     });
     expect(toastFn()).toHaveBeenCalledTimes(1);
     expect(toastFn()).toHaveBeenCalledWith(toastText);
+
+    fetchSpy.mockImplementation(async () => okResponse());
+    fireEvent.click(openResendItem());
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(fetchSpy).toHaveBeenLastCalledWith("/api/staffs/b/resend-invite", {
+      method: "POST",
+    });
+  });
+
+  // AC2 and C2.7: a failed send (200, inviteEmailSent false) shows the Q3
+  // error once and leaves Resend invite usable, so "Try Resend invite
+  // again" works.
+  it("C2.7: after the resend answers inviteEmailSent false, it shows one error toast, the items are enabled and the next click sends", async () => {
+    const open = gatedFetch(emailNotSentResponse);
+    renderClient();
+
+    fireEvent.click(await resendItemOf("Ann Lee"));
+    await resendItemOf("Bob Ray");
+    await waitFor(() => {
+      expect(openResendItem()).toHaveAttribute("aria-disabled", "true");
+    });
+
+    await act(async () => {
+      open();
+    });
+
+    await waitFor(() => {
+      expect(openResendItem()).not.toHaveAttribute("aria-disabled");
+    });
+    expect(mockToastError).toHaveBeenCalledTimes(1);
+    expect(mockToastError).toHaveBeenCalledWith(
+      "The invite email couldn't be sent. Try Resend invite again later.",
+      { duration: 10000 }
+    );
+    expect(mockToastSuccess).not.toHaveBeenCalled();
 
     fetchSpy.mockImplementation(async () => okResponse());
     fireEvent.click(openResendItem());
