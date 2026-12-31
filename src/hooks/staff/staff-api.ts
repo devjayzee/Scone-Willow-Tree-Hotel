@@ -66,8 +66,7 @@ export async function createStaff(data: CreateStaffData): Promise<Staff> {
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || "Failed to create staff");
+    await throwStaffApiError(response, "Failed to create staff");
   }
 
   return response.json();
@@ -79,8 +78,7 @@ export async function resendInvite(id: string): Promise<{ ok: true }> {
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || "Failed to resend invite");
+    await throwStaffApiError(response, "Failed to resend invite");
   }
 
   return response.json();
