@@ -1,4 +1,4 @@
-import { NextResponse, after } from "next/server";
+import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { createStaffSchema } from "@/lib/validations/staff";
@@ -10,6 +10,10 @@ import {
 } from "@/lib/api-error-handler";
 import { withRequestAuditContext } from "@/lib/utils/with-request-audit-context";
 import { readJsonBody } from "@/lib/utils/read-json-body";
+
+// POST waits for the invite email (bounded at 10 s by the transport), so
+// the route gets more room than the platform default.
+export const maxDuration = 30;
 
 // GET /api/staffs - Get all staff members
 export async function GET() {
@@ -30,7 +34,8 @@ export async function GET() {
   }
 }
 
-// POST /api/staffs - Create a new staff member
+// POST /api/staffs - Create a new staff member and send their setup invite;
+// the 201 body says whether the invite email went out (inviteEmailSent)
 export async function POST(request: Request) {
   return withRequestAuditContext(request, async () => {
     try {
@@ -50,9 +55,9 @@ export async function POST(request: Request) {
         return handleApiError(validation.error, "creating staff");
       }
 
-      const staff = await inviteStaff(validation.data, session.user.id, after);
+      const result = await inviteStaff(validation.data, session.user.id);
 
-      return NextResponse.json(staff, { status: 201 });
+      return NextResponse.json(result, { status: 201 });
     } catch (error) {
       return handleApiError(error, "creating staff");
     }

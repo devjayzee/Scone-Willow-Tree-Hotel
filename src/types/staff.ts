@@ -19,3 +19,14 @@ export interface Staff {
   };
 }
 
+/** POST /api/staffs 201 body: the created row (no _count) plus whether the invite email went out. */
+export type CreateStaffResponse = Omit<Staff, "_count"> & {
+  inviteEmailSent: boolean;
+};
+
+/** POST /api/staffs/[id]/resend-invite 200 body. */
+export interface ResendInviteResponse {
+  ok: true;
+  inviteEmailSent: boolean;
+}
+
