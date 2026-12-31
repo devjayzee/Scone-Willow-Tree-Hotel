@@ -41,6 +41,26 @@ const eslintConfig = defineConfig([
     },
   },
 
+  // Nothing under src/app may import staff-mutations, which exports the
+  // unguarded `createStaff` (skips the allowlist and invite limits). Matches
+  // the resolved file, so alias, relative and respelled specifiers, and
+  // type-only imports, are all refused. A separate rule from
+  // no-restricted-imports, so no other block's options are affected. No
+  // `cjs`: eslint-config-next loads the import plugin for the other script
+  // extensions only, and the rule would crash ESLint on a .cjs file.
+  {
+    files: ["src/app/**/*.{ts,tsx,mts,cts,js,jsx,mjs}"],
+    rules: {
+      "import/no-restricted-paths": ["error", {
+        zones: [{
+          target: "./src/app",
+          from: "./src/lib/services/staff/staff-mutations.ts",
+          message: "Routes and pages use `@/lib/services/staff` (the index), which does not export the unguarded `createStaff`. Invites go through `inviteStaff` (allowlist and invite limits, ADR-007).",
+        }],
+      }],
+    },
+  },
+
   // Rule 1 (api-route-delegation): API routes cannot use Prisma directly.
   // Value imports of prisma or @prisma/client are denied; type imports are allowed.
   {

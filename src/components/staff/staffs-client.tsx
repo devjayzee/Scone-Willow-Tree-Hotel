@@ -26,6 +26,7 @@ export function StaffsClient({ initialStaffs, currentUserId, fetchTime }: Staffs
     deleteDialogOpen,
     selectedStaff,
     isProcessing,
+    isResendingInvite,
     searchQuery,
     fetchStaffs,
     openAddDialog,
@@ -101,6 +102,7 @@ export function StaffsClient({ initialStaffs, currentUserId, fetchTime }: Staffs
           onDelete={openDeleteDialog}
           onToggleActive={toggleActive}
           onResendInvite={resendInvite}
+          isResendingInvite={isResendingInvite}
         />
       )}
 

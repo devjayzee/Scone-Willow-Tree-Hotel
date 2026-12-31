@@ -1,5 +1,6 @@
 "use client";
 
+import { useState, type ReactNode } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,26 +28,57 @@ export function DeleteStaffDialog({
   onConfirm,
   isLoading = false,
 }: DeleteStaffDialogProps) {
-  const hasBookings = staff && staff._count.bookings > 0;
+  // The selection is cleared when a delete succeeds, while the dialog is
+  // still animating closed; keep showing the last row until then.
+  const [lastStaff, setLastStaff] = useState(staff);
+  if (staff && staff !== lastStaff) setLastStaff(staff);
+  const shown = staff ?? lastStaff;
+
+  const name = (
+    <span className="font-medium text-gray-900">
+      {shown?.firstName} {shown?.lastName}
+    </span>
+  );
+
+  // Judged from the row the dialog opened with; Pending comes before
+  // inactive, since a Pending row is also inactive.
+  let description: ReactNode;
+  if (!shown || shown._count.bookings === 0) {
+    description = (
+      <>
+        Are you sure you want to delete {name}? This action cannot be undone.
+      </>
+    );
+  } else if (shown.setupPending) {
+    description = (
+      <>
+        {name} has {shown._count.bookings} booking(s), so they will be kept
+        and their invite cancelled. You can send a new one later with Resend
+        invite.
+      </>
+    );
+  } else if (shown.isActive) {
+    description = (
+      <>
+        {name} has {shown._count.bookings} booking(s), so they will be
+        deactivated instead of deleted. You can activate them again later.
+      </>
+    );
+  } else {
+    description = (
+      <>
+        {name} has {shown._count.bookings} booking(s) and is already inactive,
+        so nothing will change. Staff with bookings are kept, not deleted.
+      </>
+    );
+  }
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Delete Staff?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Are you sure you want to delete{" "}
-            <span className="font-medium text-gray-900">
-              {staff?.firstName} {staff?.lastName}
-            </span>
-            ? This action cannot be undone.
-            {hasBookings && (
-              <span className="block mt-2 text-amber-600">
-                Note: This staff member has {staff._count.bookings} booking(s)
-                and will be deactivated instead of deleted.
-              </span>
-            )}
-          </AlertDialogDescription>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={isLoading}>Cancel</AlertDialogCancel>

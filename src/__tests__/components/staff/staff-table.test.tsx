@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
 import { StaffTable } from "@/components/staff/staff-table";
 import type { Staff } from "@/types/staff";
 
@@ -128,5 +128,61 @@ describe("StaffTable status and row actions", () => {
     expect(
       within(menu).queryByRole("menuitem", { name: /delete/i })
     ).not.toBeInTheDocument();
+  });
+});
+
+// Condition 35: while a resend is in flight, every Resend invite item is
+// disabled, on every Pending row.
+describe("StaffTable Resend invite while a resend is in flight", () => {
+  const rowA = makeStaff({ id: "a", firstName: "Ann", lastName: "Lee", isActive: false, setupPending: true });
+  const rowB = makeStaff({ id: "b", firstName: "Bob", lastName: "Ray", isActive: false, setupPending: true });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function renderRows(isResendingInvite?: boolean) {
+    return render(
+      <StaffTable
+        staffs={[rowA, rowB]}
+        currentUserId="someone-else"
+        isResendingInvite={isResendingInvite}
+        {...handlers}
+      />
+    );
+  }
+
+  async function resendItemOf(staff: Staff) {
+    const menu = await openMenu(staff);
+    const item = within(menu).getByRole("menuitem", { name: /resend invite/i });
+    return { menu, item };
+  }
+
+  async function closeMenu(menu: HTMLElement) {
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+  }
+
+  it("C35: disables the Resend invite item of every Pending row", async () => {
+    renderRows(true);
+
+    const a = await resendItemOf(rowA);
+    expect(a.item).toHaveAttribute("aria-disabled", "true");
+    expect(a.item).toHaveAttribute("data-disabled");
+    await closeMenu(a.menu);
+
+    const b = await resendItemOf(rowB);
+    expect(b.item).toHaveAttribute("aria-disabled", "true");
+    expect(b.item).toHaveAttribute("data-disabled");
+  });
+
+  it("C35: the items are enabled when no resend is in flight", async () => {
+    renderRows(false);
+
+    const { item } = await resendItemOf(rowA);
+    expect(item).not.toHaveAttribute("aria-disabled");
+    expect(item).not.toHaveAttribute("data-disabled");
   });
 });

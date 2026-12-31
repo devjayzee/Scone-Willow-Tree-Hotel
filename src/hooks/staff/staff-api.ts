@@ -22,6 +22,34 @@ export interface UpdateStaffData {
   isActive?: boolean;
 }
 
+/**
+ * Carries the response's status and the server's error `code`, so the edit
+ * dialog can tell a stale write (`STALE_WRITE`) from a duplicate email
+ * (`CONFLICT`); both are 409. Same pattern as `AuthApiError`.
+ */
+export class StaffApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly code?: string
+  ) {
+    super(message);
+    this.name = "StaffApiError";
+  }
+}
+
+async function throwStaffApiError(
+  response: Response,
+  fallback: string
+): Promise<never> {
+  const data = await response.json().catch(() => ({}));
+  throw new StaffApiError(
+    response.status,
+    data?.error || fallback,
+    data?.code
+  );
+}
+
 export async function fetchStaffs(): Promise<Staff[]> {
   const response = await fetch("/api/staffs");
   if (!response.ok) {
@@ -72,8 +100,7 @@ export async function updateStaff({
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || "Failed to update staff");
+    await throwStaffApiError(response, "Failed to update staff");
   }
 
   return response.json();
@@ -87,8 +114,7 @@ export async function deleteStaff(
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || "Failed to delete staff");
+    await throwStaffApiError(response, "Failed to delete staff");
   }
 
   return response.json();

@@ -161,6 +161,36 @@ describe("Staffs [id] API", () => {
       expect(data.code).toBe("RATE_LIMITED");
     });
 
+    it("returns 409 with code STALE_WRITE when updateStaff reports a stale write", async () => {
+      mockGetServerSession.mockResolvedValue(gmSession);
+      mockUpdateStaff.mockRejectedValue(
+        new ConflictError(
+          "This account changed while you were editing. Try again.",
+          "STALE_WRITE"
+        ),
+      );
+
+      const response = await PUT(buildRequest(validUpdate), { params });
+      const data = await response.json();
+
+      expect(response.status).toBe(409);
+      expect(data).toEqual({
+        error: "This account changed while you were editing. Try again.",
+        code: "STALE_WRITE",
+      });
+    });
+
+    it("guard: returns 409 with code CONFLICT for a duplicate email", async () => {
+      mockGetServerSession.mockResolvedValue(gmSession);
+      mockUpdateStaff.mockRejectedValue(new ConflictError("Email already exists"));
+
+      const response = await PUT(buildRequest(validUpdate), { params });
+      const data = await response.json();
+
+      expect(response.status).toBe(409);
+      expect(data).toEqual({ error: "Email already exists", code: "CONFLICT" });
+    });
+
     it("returns 400 for invalid input", async () => {
       mockGetServerSession.mockResolvedValue(gmSession);
 
@@ -253,6 +283,42 @@ describe("Staffs [id] API", () => {
       expect(data.error).toBe("This staff member now has bookings. Try again.");
       expect(data.code).toBe("CONFLICT");
     });
+
+    it("returns 409 with code STALE_WRITE when the service reports a stale deactivate write", async () => {
+      mockGetServerSession.mockResolvedValue(gmSession);
+      mockDeleteStaff.mockRejectedValue(
+        new ConflictError(
+          "This account changed while you were deleting. Try again.",
+          "STALE_WRITE"
+        )
+      );
+
+      const response = await DELETE(req, { params });
+      const data = await response.json();
+
+      expect(response.status).toBe(409);
+      expect(data).toEqual({
+        error: "This account changed while you were deleting. Try again.",
+        code: "STALE_WRITE",
+      });
+    });
+
+    it.each([
+      ["a Pending member with bookings", "Invite cancelled (has bookings)", true, false],
+      ["a set-up, already inactive member with bookings", "Staff already inactive (has bookings)", false, false],
+    ])(
+      "guard: 200 passes the service message and deactivated flag through for %s",
+      async (_label, message, deactivated, deleted) => {
+        mockGetServerSession.mockResolvedValue(gmSession);
+        mockDeleteStaff.mockResolvedValue({ deleted, deactivated, message });
+
+        const response = await DELETE(req, { params });
+        const data = await response.json();
+
+        expect(response.status).toBe(200);
+        expect(data).toEqual({ message, deactivated });
+      }
+    );
   });
 
   describe("malformed JSON body", () => {

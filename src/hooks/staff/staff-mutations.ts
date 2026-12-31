@@ -105,19 +105,11 @@ export function useUpdateStaff() {
       }
       toast.error(error.message);
     },
-    onSuccess: (staff, variables, context) => {
+    onSuccess: (staff, variables) => {
       queryClient.setQueryData<Staff[]>(staffKeys.list(), (old) =>
         old?.map((s) => (s.id === staff.id ? { ...s, ...staff } : s))
       );
-      const previous = context?.previousStaffs?.find(
-        (s) => s.id === variables.id
-      );
-      if (
-        staff.setupPending === true &&
-        previous &&
-        previous.email.trim().toLowerCase() !==
-          staff.email.trim().toLowerCase()
-      ) {
+      if (variables.data.email !== undefined && staff.setupPending === true) {
         toast.success("Email changed. Use Resend invite to send a setup link.");
       }
     },
@@ -137,9 +129,13 @@ export function useDeleteStaff() {
 
       const previousStaffs = queryClient.getQueryData<Staff[]>(staffKeys.list());
 
+      // Only a row with no bookings is really deleted; one with bookings is
+      // kept by the server, so it stays until the refetch shows its state.
       queryClient.setQueryData<Staff[]>(staffKeys.list(), (old) => {
         if (!old) return old;
-        return old.filter((staff) => staff.id !== deletedId);
+        return old.filter(
+          (staff) => staff.id !== deletedId || staff._count.bookings > 0
+        );
       });
 
       return { previousStaffs };
@@ -151,11 +147,7 @@ export function useDeleteStaff() {
       toast.error(error.message);
     },
     onSuccess: (result) => {
-      if (result.deactivated) {
-        toast.success("Staff deactivated (has bookings)");
-      } else {
-        toast.success("Staff deleted successfully");
-      }
+      toast.success(result.message);
     },
     onSettled: () => {
       invalidateWithRelated(queryClient, "staffs");

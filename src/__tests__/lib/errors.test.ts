@@ -88,6 +88,22 @@ describe("Error Classes", () => {
       const error = new ConflictError();
       expect(error).toBeInstanceOf(AppError);
     });
+
+    it("guard: keeps code CONFLICT when only a message is given", () => {
+      expect(new ConflictError("Email already exists").code).toBe("CONFLICT");
+    });
+
+    it("takes the code from its second argument and keeps status 409 and the message", () => {
+      const error = new ConflictError("x", "STALE_WRITE");
+      expect(error.code).toBe("STALE_WRITE");
+      expect(error.statusCode).toBe(409);
+      expect(error.message).toBe("x");
+      expect(error.name).toBe("ConflictError");
+    });
+
+    it("falls back to CONFLICT when the code is undefined", () => {
+      expect(new ConflictError("x", undefined).code).toBe("CONFLICT");
+    });
   });
 
   // ============================================================

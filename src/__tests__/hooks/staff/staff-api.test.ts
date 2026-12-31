@@ -158,4 +158,153 @@ describe("staff-api", () => {
       );
     });
   });
+
+  // Condition 27: the error carries the response's status and code, so the
+  // edit dialog can tell a stale write from a duplicate email (both 409).
+  describe("updateStaff error carries status and code", () => {
+    const call = () => updateStaff({ id: "s1", data: { lastName: "Smythe" } });
+
+    it("rejects a stale-write 409 with status 409, code STALE_WRITE and the server's message", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: "This account changed while you were editing. Try again.",
+            code: "STALE_WRITE",
+          },
+          409,
+        ),
+      );
+
+      await expect(call()).rejects.toMatchObject({
+        status: 409,
+        code: "STALE_WRITE",
+        message: "This account changed while you were editing. Try again.",
+      });
+    });
+
+    it("rejects a duplicate-email 409 with status 409 and code CONFLICT", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ error: "Email already exists", code: "CONFLICT" }, 409),
+      );
+
+      await expect(call()).rejects.toMatchObject({
+        status: 409,
+        code: "CONFLICT",
+        message: "Email already exists",
+      });
+    });
+
+    it("rejects a proxy 429 that has no code with status 429 and code undefined", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ error: "Too many requests. Try again later." }, 429),
+      );
+
+      const error = await call().catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        status: 429,
+        message: "Too many requests. Try again later.",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+
+    it("gives the fallback message, the status and no code for a 502 HTML body", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        new Response("<html><body>Bad Gateway</body></html>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+
+      const error = await call().catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        status: 502,
+        message: "Failed to update staff",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+
+    it("gives the fallback message, the status and no code for an empty body", async () => {
+      fetchSpy.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+      const error = await call().catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        status: 500,
+        message: "Failed to update staff",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+
+    it("lets a network TypeError pass through unchanged", async () => {
+      const networkError = new TypeError("Failed to fetch");
+      fetchSpy.mockRejectedValueOnce(networkError);
+
+      await expect(call()).rejects.toBe(networkError);
+    });
+  });
+
+  // Conditions 19 and 21: delete errors carry status and code, and a body
+  // that is not JSON never surfaces a SyntaxError text.
+  describe("deleteStaff error carries status and code", () => {
+    it("rejects a stale-write 409 with status 409, code STALE_WRITE and the server's message", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: "This account changed while you were deleting. Try again.",
+            code: "STALE_WRITE",
+          },
+          409,
+        ),
+      );
+
+      await expect(deleteStaff("s1")).rejects.toMatchObject({
+        status: 409,
+        code: "STALE_WRITE",
+        message: "This account changed while you were deleting. Try again.",
+      });
+    });
+
+    it("rejects a 404 with status 404, code NOT_FOUND and the server's message", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ error: "Staff not found", code: "NOT_FOUND" }, 404),
+      );
+
+      await expect(deleteStaff("s1")).rejects.toMatchObject({
+        status: 404,
+        code: "NOT_FOUND",
+        message: "Staff not found",
+      });
+    });
+
+    it("gives 'Failed to delete staff', the status and no code for a 502 HTML body", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        new Response("<html><body>Bad Gateway</body></html>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+
+      const error = await deleteStaff("s1").catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        status: 502,
+        message: "Failed to delete staff",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+
+    it("gives 'Failed to delete staff', the status and no code for an empty body", async () => {
+      fetchSpy.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+      const error = await deleteStaff("s1").catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        status: 500,
+        message: "Failed to delete staff",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+  });
 });

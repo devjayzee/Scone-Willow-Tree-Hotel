@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useRef } from "react";
 import {
   useStaffs,
   useCreateStaff,
@@ -66,20 +66,34 @@ export function useStaffManagement({ initialStaffs, fetchTime }: UseStaffManagem
       if (selectedStaff) {
         // Update existing staff. Password rotation is deliberately
         // absent from this payload — rotation happens via the
-        // /reset-password flow. Email is sent only when it changed: the
-        // dialog's row can be stale, and a stale email would reset access.
+        // /reset-password flow. Only the fields that changed are sent: the
+        // dialog's row can be stale, and resending a stale value would undo
+        // another GM's change (a stale email would also reset access).
         const emailChanged =
           formData.email.trim().toLowerCase() !==
           selectedStaff.email.trim().toLowerCase();
-        await updateMutation.mutateAsync({
-          id: selectedStaff.id,
-          data: {
+        const data = {
+          ...(formData.firstName !== selectedStaff.firstName && {
             firstName: formData.firstName,
+          }),
+          ...(formData.lastName !== selectedStaff.lastName && {
             lastName: formData.lastName,
-            ...(emailChanged && { email: formData.email }),
-            role: formData.role,
-          },
-        });
+          }),
+          ...(emailChanged && { email: formData.email }),
+          ...(formData.role !== selectedStaff.role && { role: formData.role }),
+        };
+        if (Object.keys(data).length > 0) {
+          try {
+            await updateMutation.mutateAsync({ id: selectedStaff.id, data });
+          } catch (error) {
+            // A stale write closes the dialog (the row changed, so the typed
+            // values are void); onError has shown the toast. Every other
+            // error keeps the dialog open with its inline message.
+            if ((error as { code?: unknown } | null)?.code !== "STALE_WRITE") {
+              throw error;
+            }
+          }
+        }
       } else {
         // Create new staff — invite flow, no password sent.
         await createMutation.mutateAsync({
@@ -124,13 +138,20 @@ export function useStaffManagement({ initialStaffs, fetchTime }: UseStaffManagem
     [toggleActiveMutation]
   );
 
-  // Resend a setup invite to a pending staff member.
+  // Resend a setup invite to a pending staff member, one at a time across
+  // all rows. The ref refuses a second call in the same tick, before the
+  // mutation's isPending has re-rendered; isPending disables the menu items.
+  const resendInFlight = useRef(false);
   const resendInvite = useCallback(
     async (staff: Staff) => {
+      if (resendInFlight.current) return;
+      resendInFlight.current = true;
       try {
         await resendInviteMutation.mutateAsync(staff.id);
       } catch {
         // Error is handled by the mutation's onError
+      } finally {
+        resendInFlight.current = false;
       }
     },
     [resendInviteMutation]
@@ -164,6 +185,7 @@ export function useStaffManagement({ initialStaffs, fetchTime }: UseStaffManagem
     deleteDialogOpen,
     selectedStaff,
     isProcessing,
+    isResendingInvite: resendInviteMutation.isPending,
 
     // Search
     searchQuery,
