@@ -1,6 +1,7 @@
 import type { EmailMessage, EmailTransport } from "@/lib/email/email-transport";
 
 const RESEND_ENDPOINT = "https://api.resend.com/emails";
+const SEND_TIMEOUT_MS = 10_000;
 
 export class ResendTransport implements EmailTransport {
   constructor(
@@ -9,7 +10,11 @@ export class ResendTransport implements EmailTransport {
   ) {}
 
   async send(message: EmailMessage): Promise<void> {
+    // One fresh signal per send (the transport instance is cached per
+    // process). It bounds the request and the error-body read below.
+    const signal = AbortSignal.timeout(SEND_TIMEOUT_MS);
     const response = await fetch(RESEND_ENDPOINT, {
+      signal,
       method: "POST",
       headers: {
         Authorization: `Bearer ${this.apiKey}`,

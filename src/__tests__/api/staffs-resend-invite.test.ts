@@ -1,23 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { NextRequest, after } from "next/server";
+import { NextRequest } from "next/server";
 import {
   NotFoundError,
   BusinessRuleError,
   ValidationError,
   RateLimitError,
+  ConflictError,
 } from "@/lib/errors";
 
 const mockGetServerSession = vi.fn();
 const mockResendInvite = vi.fn();
-
-// after() is passed through to the service as deferSend; the route itself
-// never schedules work, so a stub is enough to assert identity.
-vi.mock("next/server", async () => {
-  const actual = await vi.importActual<typeof import("next/server")>(
-    "next/server"
-  );
-  return { ...actual, after: vi.fn() };
-});
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
@@ -31,6 +23,7 @@ vi.mock("@/lib/auth", () => ({
   authOptions: {},
 }));
 
+import * as resendInviteRoute from "@/app/api/staffs/[id]/resend-invite/route";
 import { POST } from "@/app/api/staffs/[id]/resend-invite/route";
 
 const makeRequest = () =>
@@ -81,17 +74,69 @@ describe("POST /api/staffs/[id]/resend-invite", () => {
     expect(mockResendInvite).not.toHaveBeenCalled();
   });
 
-  it("delegates to resendInvite with the id, the GM id and after(), and returns { ok: true }", async () => {
+  it("delegates to resendInvite with exactly the id and the GM id, and returns 200", async () => {
     mockGetServerSession.mockResolvedValue(gmSession);
-    mockResendInvite.mockResolvedValue(undefined);
+    mockResendInvite.mockResolvedValue({ inviteEmailSent: true });
+
+    const response = await POST(makeRequest(), makeParams("u1"));
+
+    expect(response.status).toBe(200);
+    expect(mockResendInvite).toHaveBeenCalledTimes(1);
+    // Exact arguments: any third argument (after() included) fails this.
+    expect(mockResendInvite).toHaveBeenCalledWith("u1", "u-gm");
+  });
+
+  it("AC3: answers { ok: true, inviteEmailSent: true } after a successful send", async () => {
+    mockGetServerSession.mockResolvedValue(gmSession);
+    mockResendInvite.mockResolvedValue({ inviteEmailSent: true });
+
+    const response = await POST(makeRequest(), makeParams("u1"));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toStrictEqual({
+      ok: true,
+      inviteEmailSent: true,
+    });
+  });
+
+  it("AC2/C2.5: answers 200 with exactly { ok: true, inviteEmailSent: false } when the send failed", async () => {
+    mockGetServerSession.mockResolvedValue(gmSession);
+    mockResendInvite.mockResolvedValue({ inviteEmailSent: false });
+
+    const response = await POST(makeRequest(), makeParams("u1"));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toStrictEqual({
+      ok: true,
+      inviteEmailSent: false,
+    });
+  });
+
+  it("C2.3: passes the service's stale-email refusal through as 409", async () => {
+    mockGetServerSession.mockResolvedValue(gmSession);
+    mockResendInvite.mockRejectedValue(
+      new ConflictError("This account's email changed. Refresh and try again.")
+    );
 
     const response = await POST(makeRequest(), makeParams("u1"));
     const data = await response.json();
 
-    expect(response.status).toBe(200);
-    expect(data).toEqual({ ok: true });
-    expect(mockResendInvite).toHaveBeenCalledTimes(1);
-    expect(mockResendInvite).toHaveBeenCalledWith("u1", "u-gm", after);
+    expect(response.status).toBe(409);
+    expect(data.code).toBe("CONFLICT");
+  });
+
+  it("C4.6: exports maxDuration 30, so the worst case fits the function limit", () => {
+    expect(resendInviteRoute.maxDuration).toBe(30);
+  });
+
+  it("C3.6: exports only POST and maxDuration, and no edge runtime", () => {
+    expect(Object.keys(resendInviteRoute).sort()).toEqual([
+      "POST",
+      "maxDuration",
+    ]);
+    expect(
+      (resendInviteRoute as Record<string, unknown>).runtime
+    ).toBeUndefined();
   });
 
   it("returns 404 when the user doesn't exist", async () => {

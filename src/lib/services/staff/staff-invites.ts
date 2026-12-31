@@ -2,10 +2,7 @@ import prisma from "@/lib/prisma";
 import type { CreateStaffSchemaInput } from "@/lib/validations/staff";
 import { NotFoundError, BusinessRuleError } from "@/lib/errors";
 import { AuditAction, EntityType, createAuditLog } from "../audit-service";
-import {
-  issueSetupTokenForUser,
-  type DeferSend,
-} from "../password-reset-service";
+import { issueSetupTokenForUser } from "../password-reset-service";
 import { getEmailTransport } from "@/lib/email/email-transport";
 import { inviteSetupEmail } from "@/lib/email/templates/invite-setup";
 import { logger } from "@/lib/logger";
@@ -17,33 +14,35 @@ import {
 
 const INVITE_LIMIT_MESSAGE = "Too many staff invites. Try again later.";
 
-// The only place the invite email is built and sent. It runs after the
-// response; a mail failure is logged, not thrown (resend covers recovery).
-// The raw token stays server-side; only the email carries it.
-function scheduleInviteEmail(
-  deferSend: DeferSend,
+// The only place the invite email is built and sent. The caller waits for
+// the send and learns whether it went out; a mail failure is logged, never
+// thrown (resend covers recovery). The raw token stays server-side; only the
+// email carries it.
+async function sendInviteEmail(
   staff: { id: string; email: string; firstName: string },
   rawToken: string,
   failureMessage: string
-): void {
+): Promise<boolean> {
   const { subject, text, html } = inviteSetupEmail({
     firstName: staff.firstName,
     rawToken,
   });
   const { id: staffId, email: to } = staff;
-  deferSend(async () => {
-    try {
-      await getEmailTransport().send({ to, subject, text, html });
-    } catch (mailError) {
-      logger.error(failureMessage, mailError, {
-        staffId,
-      });
-    }
-  });
+  try {
+    await getEmailTransport().send({ to, subject, text, html });
+    return true;
+  } catch (mailError) {
+    logger.error(failureMessage, mailError, {
+      staffId,
+    });
+    return false;
+  }
 }
 
 /**
- * Create a staff member and schedule their setup invite.
+ * Create a staff member and send their setup invite, waiting for the send.
+ * The result says whether the email went out; a failed send leaves the
+ * account created and Pending.
  * Zod (in the route) and the recipient allowlist refuse before the limiter,
  * so those refusals do not spend the invite budget (per-GM and
  * deployment-wide). The limiter runs before createStaff, so a duplicate
@@ -56,20 +55,18 @@ function scheduleInviteEmail(
  */
 export async function inviteStaff(
   data: CreateStaffSchemaInput,
-  performedBy: string,
-  deferSend: DeferSend
+  performedBy: string
 ) {
   assertAllowedRecipient(data.email);
   await spendInviteLimit(performedBy, INVITE_LIMIT_MESSAGE);
 
   const { staff, setupToken } = await createStaff(data, performedBy);
-  scheduleInviteEmail(
-    deferSend,
+  const inviteEmailSent = await sendInviteEmail(
     staff,
     setupToken,
     "Failed to send staff invite email"
   );
-  return staff;
+  return { ...staff, inviteEmailSent };
 }
 
 /**
@@ -87,9 +84,8 @@ export async function inviteStaff(
  */
 export async function resendInvite(
   userId: string,
-  performedBy: string,
-  deferSend: DeferSend
-): Promise<void> {
+  performedBy: string
+): Promise<{ inviteEmailSent: boolean }> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: {
@@ -126,10 +122,10 @@ export async function resendInvite(
     { reason: "Setup invite reissued via manager action" }
   );
 
-  scheduleInviteEmail(
-    deferSend,
+  const inviteEmailSent = await sendInviteEmail(
     user,
     setupToken,
     "Failed to resend staff invite email"
   );
+  return { inviteEmailSent };
 }

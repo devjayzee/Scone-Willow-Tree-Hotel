@@ -1,17 +1,20 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, onTestFinished } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import {
   QueryClient,
   QueryClientProvider,
+  useQuery,
 } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 const mockToastSuccess = vi.fn();
 const mockToastError = vi.fn();
+const mockToastWarning = vi.fn();
 vi.mock("sonner", () => ({
   toast: {
     success: (...args: unknown[]) => mockToastSuccess(...args),
     error: (...args: unknown[]) => mockToastError(...args),
+    warning: (...args: unknown[]) => mockToastWarning(...args),
   },
 }));
 
@@ -32,7 +35,7 @@ vi.mock("@/hooks/staff/staff-api", () => ({
   resendInvite: (...args: unknown[]) => mockResendInvite(...args),
 }));
 
-import type { Staff, Role } from "@/types/staff";
+import type { Staff, Role, CreateStaffResponse } from "@/types/staff";
 import { staffKeys } from "@/hooks/staff/staff-keys";
 import {
   useCreateStaff,
@@ -65,6 +68,33 @@ const createInput = {
   role: "STAFF" as Role,
 };
 
+// POST /api/staffs 201 body (contracts.md): the created row, no _count,
+// plus inviteEmailSent.
+function makeCreated(
+  overrides: Partial<CreateStaffResponse> = {}
+): CreateStaffResponse {
+  return {
+    id: "server-1",
+    firstName: "Bob",
+    lastName: "Jones",
+    email: "bob@example.com",
+    role: "STAFF" as Role,
+    isActive: false,
+    setupPending: true,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    inviteEmailSent: true,
+    ...overrides,
+  };
+}
+
+// Copy and duration from plan.md, Decisions Q3, word for word.
+const INVITE_WARNING =
+  "bob@example.com was added, but the invite email couldn't be sent. Use Resend invite to try again.";
+const RESEND_ERROR =
+  "The invite email couldn't be sent. Try Resend invite again later.";
+const FAILURE_TOAST_OPTIONS = { duration: 10000 };
+
 describe("staff mutation hooks", () => {
   let queryClient: QueryClient;
 
@@ -85,7 +115,12 @@ describe("staff mutation hooks", () => {
       queryClient.setQueryData<Staff[]>(staffKeys.list(), [existing]);
 
       mockCreateStaff.mockResolvedValue(
-        makeStaff({ id: "server-1", firstName: "Bob", email: "bob@example.com" })
+        makeCreated({
+          id: "server-1",
+          firstName: "Bob",
+          email: "bob@example.com",
+          inviteEmailSent: true,
+        })
       );
 
       const { result } = renderHook(() => useCreateStaff(), { wrapper });
@@ -109,7 +144,9 @@ describe("staff mutation hooks", () => {
 
     it("marks the optimistic staff as a pending invite", async () => {
       queryClient.setQueryData<Staff[]>(staffKeys.list(), []);
-      mockCreateStaff.mockResolvedValue(makeStaff({ id: "server-2" }));
+      mockCreateStaff.mockResolvedValue(
+        makeCreated({ id: "server-2", inviteEmailSent: true })
+      );
 
       const { result } = renderHook(() => useCreateStaff(), { wrapper });
       const promise = result.current.mutateAsync(createInput);
@@ -142,6 +179,158 @@ describe("staff mutation hooks", () => {
       expect(queryClient.getQueryData<Staff[]>(staffKeys.list())).toEqual(snapshot);
       expect(mockToastSuccess).not.toHaveBeenCalled();
     });
+
+    // AC1 and AC3, client half: the toast follows the server's
+    // inviteEmailSent flag (plan Decisions Q3; Quinn's C1.7-C1.9, C3.3, C3.5).
+    describe("invite email outcome", () => {
+      const existing = makeStaff({ id: "existing", firstName: "Existing" });
+
+      async function create(response: unknown) {
+        queryClient.setQueryData<Staff[]>(staffKeys.list(), [existing]);
+        mockCreateStaff.mockResolvedValue(response);
+        const { result } = renderHook(() => useCreateStaff(), { wrapper });
+        await expect(result.current.mutateAsync(createInput)).resolves.toEqual(
+          response
+        );
+        await waitFor(() => {
+          expect(mockInvalidateWithRelated).toHaveBeenCalled();
+        });
+      }
+
+      const { inviteEmailSent: _flag, ...noFlag } = makeCreated();
+      void _flag;
+      const { email: _email, ...noEmail } = makeCreated({
+        inviteEmailSent: false,
+      });
+      void _email;
+
+      it("AC3/C3.3: inviteEmailSent true shows exactly one success toast, 'Invite sent to <email>', with no options", async () => {
+        await create(makeCreated({ inviteEmailSent: true }));
+
+        expect(mockToastSuccess.mock.calls).toEqual([
+          ["Invite sent to bob@example.com"],
+        ]);
+        expect(mockToastWarning).not.toHaveBeenCalled();
+        expect(mockToastError).not.toHaveBeenCalled();
+      });
+
+      it("AC1/C1.7: inviteEmailSent false resolves and shows one warning naming the address and pointing to Resend invite, for 10 s", async () => {
+        await create(makeCreated({ inviteEmailSent: false }));
+
+        expect(mockToastWarning.mock.calls).toEqual([
+          [INVITE_WARNING, FAILURE_TOAST_OPTIONS],
+        ]);
+      });
+
+      it("AC1/C1.7: inviteEmailSent false shows no 'Invite sent' success toast and no error toast", async () => {
+        await create(makeCreated({ inviteEmailSent: false }));
+
+        expect(mockToastSuccess).not.toHaveBeenCalled();
+        expect(mockToastError).not.toHaveBeenCalled();
+      });
+
+      it("C1.7: inviteEmailSent false keeps the optimistic temp- row and invalidates staffs once", async () => {
+        await create(makeCreated({ inviteEmailSent: false }));
+
+        // invalidateWithRelated is mocked, so no refetch has replaced the cache.
+        const cache = queryClient.getQueryData<Staff[]>(staffKeys.list());
+        expect(cache).toHaveLength(2);
+        expect(cache?.[0].id).toMatch(/^temp-/);
+        expect(cache?.[0].email).toBe("bob@example.com");
+        expect(cache?.[1]).toEqual(existing);
+        expect(mockInvalidateWithRelated).toHaveBeenCalledTimes(1);
+        expect(mockInvalidateWithRelated).toHaveBeenCalledWith(queryClient, "staffs");
+      });
+
+      it.each([
+        ["missing", noFlag],
+        ["null", { ...noFlag, inviteEmailSent: null }],
+        ['the string "true"', { ...noFlag, inviteEmailSent: "true" }],
+        ['the string "false"', { ...noFlag, inviteEmailSent: "false" }],
+        ["1", { ...noFlag, inviteEmailSent: 1 }],
+        ["0", { ...noFlag, inviteEmailSent: 0 }],
+      ])("C1.8: inviteEmailSent %s shows the warning, never 'Invite sent to …'", async (_label, response) => {
+        await create(response);
+
+        expect(mockToastWarning.mock.calls).toEqual([
+          [INVITE_WARNING, FAILURE_TOAST_OPTIONS],
+        ]);
+        expect(mockToastSuccess).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["missing", noEmail],
+        ["null", { ...noEmail, email: null }],
+      ])("C1.9: a failed send whose response email is %s names the submitted address in the warning, never 'undefined'", async (_label, response) => {
+        await create(response);
+
+        expect(mockToastWarning.mock.calls).toEqual([
+          [INVITE_WARNING, FAILURE_TOAST_OPTIONS],
+        ]);
+        expect(mockToastSuccess).not.toHaveBeenCalled();
+      });
+
+      it("C3.5: after a slow create resolves and the list refetches, the list holds one row with that email and no temp- row", async () => {
+        const actual = await vi.importActual<
+          typeof import("@/lib/query-invalidation")
+        >("@/lib/query-invalidation");
+        mockInvalidateWithRelated.mockImplementation(actual.invalidateWithRelated);
+        // clearAllMocks keeps implementations: drop the real one after this test.
+        onTestFinished(() => {
+          mockInvalidateWithRelated.mockReset();
+        });
+
+        const serverBob = makeStaff({
+          id: "server-1",
+          firstName: "Bob",
+          lastName: "Jones",
+          email: "bob@example.com",
+          isActive: false,
+          setupPending: true,
+        });
+        let serverRows: Staff[] = [existing];
+        const listFn = vi.fn(async () => serverRows);
+
+        let resolveCreate!: (value: CreateStaffResponse) => void;
+        mockCreateStaff.mockReturnValue(
+          new Promise<CreateStaffResponse>((resolve) => {
+            resolveCreate = resolve;
+          })
+        );
+
+        const { result } = renderHook(
+          () => ({
+            list: useQuery({ queryKey: staffKeys.list(), queryFn: listFn }),
+            create: useCreateStaff(),
+          }),
+          { wrapper }
+        );
+        await waitFor(() => {
+          expect(result.current.list.isSuccess).toBe(true);
+        });
+
+        const promise = result.current.create.mutateAsync(createInput);
+        await waitFor(() => {
+          expect(mockCreateStaff).toHaveBeenCalledTimes(1);
+        });
+        expect(
+          queryClient.getQueryData<Staff[]>(staffKeys.list())?.[0].id
+        ).toMatch(/^temp-/);
+
+        serverRows = [serverBob, existing];
+        resolveCreate(makeCreated({ id: "server-1", inviteEmailSent: false }));
+        await promise;
+
+        await waitFor(() => {
+          expect(listFn).toHaveBeenCalledTimes(2);
+          expect(queryClient.getQueryState(staffKeys.list())?.fetchStatus).toBe(
+            "idle"
+          );
+        });
+        const rows = queryClient.getQueryData<Staff[]>(staffKeys.list()) ?? [];
+        expect(rows.filter((s) => s.email === "bob@example.com")).toHaveLength(1);
+        expect(rows.some((s) => s.id.startsWith("temp-"))).toBe(false);
+      });    });
   });
 
   describe("useUpdateStaff", () => {
@@ -719,6 +908,61 @@ describe("staff mutation hooks", () => {
         );
       });
       expect(mockToastSuccess).not.toHaveBeenCalled();
+    });
+
+    // AC2 and AC3, client half (plan Decisions Q3; Quinn's C2.6, C3.3).
+    describe("invite email outcome", () => {
+      async function resend(response: unknown) {
+        mockResendInvite.mockResolvedValue(response);
+        const { result } = renderHook(() => useResendInvite(), { wrapper });
+        await expect(result.current.mutateAsync("s-1")).resolves.toEqual(response);
+      }
+
+      it("AC3/C3.3: inviteEmailSent true shows exactly one success toast, 'Invite resent', with no options", async () => {
+        await resend({ ok: true, inviteEmailSent: true });
+
+        await waitFor(() => {
+          expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+        });
+        expect(mockToastSuccess.mock.calls).toEqual([["Invite resent"]]);
+        expect(mockToastError).not.toHaveBeenCalled();
+        expect(mockToastWarning).not.toHaveBeenCalled();
+      });
+
+      it("AC2/C2.6: inviteEmailSent false resolves and shows one error toast saying the email couldn't be sent, for 10 s", async () => {
+        await resend({ ok: true, inviteEmailSent: false });
+
+        await waitFor(() => {
+          expect(mockToastError).toHaveBeenCalledTimes(1);
+        });
+        expect(mockToastError.mock.calls).toEqual([
+          [RESEND_ERROR, FAILURE_TOAST_OPTIONS],
+        ]);
+      });
+
+      it("AC2/C2.6: inviteEmailSent false shows no 'Invite resent' success toast and no warning", async () => {
+        await resend({ ok: true, inviteEmailSent: false });
+
+        // mutateAsync resolves only after onSuccess has run.
+        expect(mockToastSuccess).not.toHaveBeenCalled();
+        expect(mockToastWarning).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["missing", { ok: true }],
+        ["null", { ok: true, inviteEmailSent: null }],
+        ['the string "true"', { ok: true, inviteEmailSent: "true" }],
+        ['the string "false"', { ok: true, inviteEmailSent: "false" }],
+        ["1", { ok: true, inviteEmailSent: 1 }],
+        ["0", { ok: true, inviteEmailSent: 0 }],
+      ])("C2.6: inviteEmailSent %s resolves and shows the error toast, never 'Invite resent'", async (_label, response) => {
+        await resend(response);
+
+        expect(mockToastError.mock.calls).toEqual([
+          [RESEND_ERROR, FAILURE_TOAST_OPTIONS],
+        ]);
+        expect(mockToastSuccess).not.toHaveBeenCalled();
+      });
     });
   });
 });

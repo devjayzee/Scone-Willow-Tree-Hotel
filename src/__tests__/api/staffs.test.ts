@@ -1,19 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { NextRequest, after } from "next/server";
-import { ValidationError, RateLimitError } from "@/lib/errors";
+import { NextRequest } from "next/server";
+import {
+  ValidationError,
+  RateLimitError,
+  ConflictError,
+} from "@/lib/errors";
 
 const mockGetServerSession = vi.fn();
 const mockGetAllStaff = vi.fn();
 const mockInviteStaff = vi.fn();
-
-// after() is passed through to the service as deferSend; the route itself
-// never schedules work, so a stub is enough to assert identity.
-vi.mock("next/server", async () => {
-  const actual = await vi.importActual<typeof import("next/server")>(
-    "next/server"
-  );
-  return { ...actual, after: vi.fn() };
-});
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
@@ -28,6 +23,7 @@ vi.mock("@/lib/auth", () => ({
   authOptions: {},
 }));
 
+import * as staffsRoute from "@/app/api/staffs/route";
 import { GET, POST } from "@/app/api/staffs/route";
 
 describe("Staffs API", () => {
@@ -148,10 +144,35 @@ describe("Staffs API", () => {
       expect(mockInviteStaff).not.toHaveBeenCalled();
     });
 
-    it("delegates to inviteStaff with the validated body, the GM id and after(), and returns 201", async () => {
+    // What inviteStaff resolves to: the minimal row plus inviteEmailSent.
+    const createdRow = (inviteEmailSent: boolean) => ({
+      id: "new-staff",
+      firstName: "Jane",
+      lastName: "Smith",
+      email: "jane.smith@example.com",
+      role: "STAFF",
+      isActive: false,
+      setupPending: true,
+      createdAt: new Date("2024-01-01T00:00:00.000Z"),
+      updatedAt: new Date("2024-01-01T00:00:00.000Z"),
+      inviteEmailSent,
+    });
+    const RESPONSE_KEYS = [
+      "createdAt",
+      "email",
+      "firstName",
+      "id",
+      "inviteEmailSent",
+      "isActive",
+      "lastName",
+      "role",
+      "setupPending",
+      "updatedAt",
+    ];
+
+    it("delegates to inviteStaff with exactly the validated body and the GM id, and returns 201", async () => {
       mockGetServerSession.mockResolvedValue(gmSession);
-      const created = { id: "new-staff", ...validCreateInput };
-      mockInviteStaff.mockResolvedValue(created);
+      mockInviteStaff.mockResolvedValue(createdRow(true));
 
       const response = await POST(buildRequest(validCreateInput));
       const data = await response.json();
@@ -162,11 +183,83 @@ describe("Staffs API", () => {
       expect(data.setupToken).toBeUndefined();
 
       expect(mockInviteStaff).toHaveBeenCalledTimes(1);
+      // Exact arguments: any third argument (after() included) fails this.
       expect(mockInviteStaff).toHaveBeenCalledWith(
-        expect.objectContaining({ email: validCreateInput.email }),
-        gmSession.user.id,
-        after
+        validCreateInput,
+        gmSession.user.id
       );
+    });
+
+    it("AC3: answers 201 with the created row and inviteEmailSent true", async () => {
+      mockGetServerSession.mockResolvedValue(gmSession);
+      mockInviteStaff.mockResolvedValue(createdRow(true));
+
+      const response = await POST(buildRequest(validCreateInput));
+
+      expect(response.status).toBe(201);
+      expect(await response.json()).toStrictEqual({
+        id: "new-staff",
+        firstName: "Jane",
+        lastName: "Smith",
+        email: "jane.smith@example.com",
+        role: "STAFF",
+        isActive: false,
+        setupPending: true,
+        createdAt: "2024-01-01T00:00:00.000Z",
+        updatedAt: "2024-01-01T00:00:00.000Z",
+        inviteEmailSent: true,
+      });
+    });
+
+    it("AC1: answers 201 with inviteEmailSent false when the send failed", async () => {
+      mockGetServerSession.mockResolvedValue(gmSession);
+      mockInviteStaff.mockResolvedValue(createdRow(false));
+
+      const response = await POST(buildRequest(validCreateInput));
+      const data = await response.json();
+
+      expect(response.status).toBe(201);
+      expect(data.inviteEmailSent).toBe(false);
+      expect(data.id).toBe("new-staff");
+    });
+
+    it("C1.6: the 201 body has exactly the row keys plus inviteEmailSent: no token, wrapper, _count or error text", async () => {
+      mockGetServerSession.mockResolvedValue(gmSession);
+      mockInviteStaff.mockResolvedValue(createdRow(false));
+
+      const response = await POST(buildRequest(validCreateInput));
+      const data = await response.json();
+
+      expect(Object.keys(data).sort()).toEqual(RESPONSE_KEYS);
+      expect(data).not.toHaveProperty("setupToken");
+      expect(data).not.toHaveProperty("staff");
+      expect(data).not.toHaveProperty("_count");
+      expect(JSON.stringify(data)).not.toContain("raw-setup-token");
+      expect(JSON.stringify(data)).not.toMatch(/Resend request failed/);
+    });
+
+    it("C1.4: passes the service's duplicate-email refusal through as 409", async () => {
+      mockGetServerSession.mockResolvedValue(gmSession);
+      mockInviteStaff.mockRejectedValue(new ConflictError("Email already exists"));
+
+      const response = await POST(buildRequest(validCreateInput));
+      const data = await response.json();
+
+      expect(response.status).toBe(409);
+      expect(data.code).toBe("CONFLICT");
+    });
+
+    it("C4.6: exports maxDuration 30, so the worst case fits the function limit", () => {
+      expect(staffsRoute.maxDuration).toBe(30);
+    });
+
+    it("C3.6: exports only the handlers and maxDuration, and no edge runtime", () => {
+      expect(Object.keys(staffsRoute).sort()).toEqual([
+        "GET",
+        "POST",
+        "maxDuration",
+      ]);
+      expect((staffsRoute as Record<string, unknown>).runtime).toBeUndefined();
     });
 
     it("returns 400 for invalid input", async () => {

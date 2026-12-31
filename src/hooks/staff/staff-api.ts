@@ -1,6 +1,11 @@
 "use client";
 
-import type { Staff, Role } from "@/types/staff";
+import type {
+  CreateStaffResponse,
+  ResendInviteResponse,
+  Role,
+  Staff,
+} from "@/types/staff";
 
 /**
  * Create payload — no password. Staff receive an invite email
@@ -58,7 +63,9 @@ export async function fetchStaffs(): Promise<Staff[]> {
   return response.json();
 }
 
-export async function createStaff(data: CreateStaffData): Promise<Staff> {
+export async function createStaff(
+  data: CreateStaffData
+): Promise<CreateStaffResponse> {
   const response = await fetch("/api/staffs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -72,7 +79,7 @@ export async function createStaff(data: CreateStaffData): Promise<Staff> {
   return response.json();
 }
 
-export async function resendInvite(id: string): Promise<{ ok: true }> {
+export async function resendInvite(id: string): Promise<ResendInviteResponse> {
   const response = await fetch(`/api/staffs/${id}/resend-invite`, {
     method: "POST",
   });
