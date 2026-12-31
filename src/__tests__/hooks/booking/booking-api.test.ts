@@ -177,5 +177,76 @@ describe("booking-api", () => {
         performBookingAction({ id: "b1", action: "check-in" }),
       ).rejects.toThrow("Failed to check-in");
     });
+
+    it("surfaces the server's error message on failure (a 409 clash on undo-cancel)", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ error: "Conflicts with booking BK-1 (Bob)" }, 409),
+      );
+
+      const error = await performBookingAction({
+        id: "b1",
+        action: "undo-cancel",
+      }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe("Conflicts with booking BK-1 (Bob)");
+    });
+  });
+
+  // An error body that is not JSON (a platform 502 page) or is empty
+  // must give the wrapper's fallback message, never a SyntaxError text.
+  describe("error body that is not JSON", () => {
+    const wrappers = [
+      {
+        name: "createBookingApi",
+        fallback: "Failed to create booking",
+        call: () =>
+          createBookingApi({} as Parameters<typeof createBookingApi>[0]),
+      },
+      {
+        name: "updateBookingApi",
+        fallback: "Failed to update booking",
+        call: () => updateBookingApi({ id: "b1", data: {} }),
+      },
+      {
+        name: "deleteBookingApi",
+        fallback: "Failed to delete booking",
+        call: () => deleteBookingApi("b1"),
+      },
+      {
+        name: "performBookingAction",
+        fallback: "Failed to undo-cancel",
+        call: () => performBookingAction({ id: "b1", action: "undo-cancel" }),
+      },
+    ];
+
+    it.each(wrappers)(
+      "$name rejects with $fallback for a 502 HTML body",
+      async ({ fallback, call }) => {
+        fetchSpy.mockResolvedValueOnce(
+          new Response("<html><body>Bad Gateway</body></html>", {
+            status: 502,
+            headers: { "Content-Type": "text/html" },
+          }),
+        );
+
+        const error = await call().catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toBe(fallback);
+      },
+    );
+
+    it.each(wrappers)(
+      "$name rejects with $fallback for an empty 500 body",
+      async ({ fallback, call }) => {
+        fetchSpy.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+        const error = await call().catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toBe(fallback);
+      },
+    );
   });
 });

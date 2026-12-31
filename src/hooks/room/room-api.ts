@@ -9,6 +9,14 @@ export interface RoomFormData {
   description?: string;
 }
 
+async function throwRoomApiError(
+  response: Response,
+  fallback: string
+): Promise<never> {
+  const data = await response.json().catch(() => ({}));
+  throw new Error(data?.error || fallback);
+}
+
 export async function fetchRooms(): Promise<Room[]> {
   const response = await fetch("/api/rooms");
   if (!response.ok) {
@@ -25,8 +33,7 @@ export async function fetchAvailableRooms(
     `/api/rooms/available?checkIn=${checkIn}&checkOut=${checkOut}`
   );
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error || "Failed to fetch available rooms");
+    await throwRoomApiError(response, "Failed to fetch available rooms");
   }
   return response.json();
 }
@@ -39,8 +46,7 @@ export async function createRoom(data: RoomFormData): Promise<Room> {
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || "Failed to create room");
+    await throwRoomApiError(response, "Failed to create room");
   }
 
   return response.json();
@@ -60,8 +66,7 @@ export async function updateRoom({
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || "Failed to update room");
+    await throwRoomApiError(response, "Failed to update room");
   }
 
   return response.json();
@@ -73,7 +78,6 @@ export async function deleteRoom(id: string): Promise<void> {
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || "Failed to delete room");
+    await throwRoomApiError(response, "Failed to delete room");
   }
 }
