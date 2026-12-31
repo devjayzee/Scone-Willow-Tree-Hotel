@@ -2,6 +2,14 @@
 
 import type { Booking, CreateBookingInput, UpdateBookingInput } from "@/types/booking";
 
+async function throwBookingApiError(
+  response: Response,
+  fallback: string
+): Promise<never> {
+  const data = await response.json().catch(() => ({}));
+  throw new Error(data?.error || fallback);
+}
+
 /**
  * Fetch all bookings from the API.
  */
@@ -19,8 +27,7 @@ export async function fetchBookings(): Promise<Booking[]> {
 export async function fetchBookingById(id: string): Promise<Booking> {
   const response = await fetch(`/api/bookings/${id}`);
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error || "Failed to fetch booking");
+    await throwBookingApiError(response, "Failed to fetch booking");
   }
   return response.json();
 }
@@ -36,8 +43,7 @@ export async function createBookingApi(data: CreateBookingInput): Promise<Bookin
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || "Failed to create booking");
+    await throwBookingApiError(response, "Failed to create booking");
   }
 
   return response.json();
@@ -60,8 +66,7 @@ export async function updateBookingApi({
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || "Failed to update booking");
+    await throwBookingApiError(response, "Failed to update booking");
   }
 
   return response.json();
@@ -78,8 +83,7 @@ export async function deleteBookingApi(
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || "Failed to delete booking");
+    await throwBookingApiError(response, "Failed to delete booking");
   }
 
   return response.json();
@@ -106,8 +110,7 @@ export async function performBookingAction({
   });
 
   if (!response.ok) {
-    const errorData = await response.json();
-    throw new Error(errorData.error || `Failed to ${action}`);
+    await throwBookingApiError(response, `Failed to ${action}`);
   }
 
   return response.json();

@@ -154,4 +154,56 @@ describe("room-api", () => {
       );
     });
   });
+
+  // An error body that is not JSON (a platform 502 page) or is empty
+  // must give the wrapper's fallback message, never a SyntaxError text.
+  describe("error body that is not JSON", () => {
+    const data = { roomNumber: "101", capacity: 2, pricePerNight: 150 };
+    const wrappers = [
+      {
+        name: "createRoom",
+        fallback: "Failed to create room",
+        call: () => createRoom(data),
+      },
+      {
+        name: "updateRoom",
+        fallback: "Failed to update room",
+        call: () => updateRoom({ id: "r1", data }),
+      },
+      {
+        name: "deleteRoom",
+        fallback: "Failed to delete room",
+        call: () => deleteRoom("r1"),
+      },
+    ];
+
+    it.each(wrappers)(
+      "$name rejects with $fallback for a 502 HTML body",
+      async ({ fallback, call }) => {
+        fetchSpy.mockResolvedValueOnce(
+          new Response("<html><body>Bad Gateway</body></html>", {
+            status: 502,
+            headers: { "Content-Type": "text/html" },
+          }),
+        );
+
+        const error = await call().catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toBe(fallback);
+      },
+    );
+
+    it.each(wrappers)(
+      "$name rejects with $fallback for an empty 500 body",
+      async ({ fallback, call }) => {
+        fetchSpy.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+        const error = await call().catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toBe(fallback);
+      },
+    );
+  });
 });
