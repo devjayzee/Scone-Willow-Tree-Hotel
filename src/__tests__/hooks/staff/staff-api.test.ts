@@ -5,6 +5,7 @@ import {
   resendInvite,
   updateStaff,
   deleteStaff,
+  StaffApiError,
 } from "@/hooks/staff/staff-api";
 
 function jsonResponse(body: unknown, status = 200) {
@@ -303,6 +304,151 @@ describe("staff-api", () => {
       expect(error).toMatchObject({
         status: 500,
         message: "Failed to delete staff",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+  });
+
+  // Create errors carry status and code, and a body that is not JSON never
+  // surfaces a SyntaxError text.
+  describe("createStaff error carries status and code", () => {
+    const call = () =>
+      createStaff({
+        firstName: "Alice",
+        lastName: "Smith",
+        email: "alice@example.com",
+        role: "STAFF",
+      });
+
+    it("rejects a duplicate-email 409 with a StaffApiError of status 409, code CONFLICT and the server's message", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ error: "Email already exists", code: "CONFLICT" }, 409),
+      );
+
+      const error = await call().catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(StaffApiError);
+      expect(error).toMatchObject({
+        status: 409,
+        code: "CONFLICT",
+        message: "Email already exists",
+      });
+    });
+
+    it("rejects a proxy 429 that has no code with status 429 and code undefined", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ error: "Too many requests. Try again later." }, 429),
+      );
+
+      const error = await call().catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        status: 429,
+        message: "Too many requests. Try again later.",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+
+    it("gives 'Failed to create staff', the status and no code for a 502 HTML body", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        new Response("<html><body>Bad Gateway</body></html>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+
+      const error = await call().catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(StaffApiError);
+      expect(error).toMatchObject({
+        status: 502,
+        message: "Failed to create staff",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+
+    it("gives 'Failed to create staff', the status and no code for an empty body", async () => {
+      fetchSpy.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+      const error = await call().catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(StaffApiError);
+      expect(error).toMatchObject({
+        status: 500,
+        message: "Failed to create staff",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+  });
+
+  // Resend errors carry status and code (the refusals in
+  // staff-invites.ts), and a body that is not JSON never surfaces a
+  // SyntaxError text.
+  describe("resendInvite error carries status and code", () => {
+    it("rejects an already-set-up 400 with a StaffApiError of status 400, code BUSINESS_RULE_VIOLATION and the server's message", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error:
+              "Cannot resend invite: this staff member has already completed setup",
+            code: "BUSINESS_RULE_VIOLATION",
+          },
+          400,
+        ),
+      );
+
+      const error = await resendInvite("s1").catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(StaffApiError);
+      expect(error).toMatchObject({
+        status: 400,
+        code: "BUSINESS_RULE_VIOLATION",
+        message:
+          "Cannot resend invite: this staff member has already completed setup",
+      });
+    });
+
+    it("rejects a proxy 429 that has no code with status 429 and code undefined", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        jsonResponse({ error: "Too many requests. Try again later." }, 429),
+      );
+
+      const error = await resendInvite("s1").catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        status: 429,
+        message: "Too many requests. Try again later.",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+
+    it("gives 'Failed to resend invite', the status and no code for a 502 HTML body", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        new Response("<html><body>Bad Gateway</body></html>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+
+      const error = await resendInvite("s1").catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(StaffApiError);
+      expect(error).toMatchObject({
+        status: 502,
+        message: "Failed to resend invite",
+      });
+      expect((error as { code?: unknown }).code).toBeUndefined();
+    });
+
+    it("gives 'Failed to resend invite', the status and no code for an empty body", async () => {
+      fetchSpy.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+      const error = await resendInvite("s1").catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(StaffApiError);
+      expect(error).toMatchObject({
+        status: 500,
+        message: "Failed to resend invite",
       });
       expect((error as { code?: unknown }).code).toBeUndefined();
     });
